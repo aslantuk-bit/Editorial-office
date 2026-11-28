@@ -1,0 +1,191 @@
+[
+  {
+    "name": "bold and italic",
+    "markdown": "**жирный** и *курсив*",
+    "roundtrip": "rich",
+    "plain": "жирный и курсив",
+    "telegram": "<b>жирный</b> и <i>курсив</i>"
+  },
+  {
+    "name": "nested marks",
+    "markdown": "***жирный курсив***",
+    "roundtrip": "rich",
+    "plain": "жирный курсив",
+    "telegram": "<b><i>жирный курсив</i></b>"
+  },
+  {
+    "name": "strike",
+    "markdown": "~~зачёркнуто~~",
+    "roundtrip": "rich",
+    "plain": "зачёркнуто",
+    "telegram": "<s>зачёркнуто</s>"
+  },
+  {
+    "name": "heading 2",
+    "markdown": "## Заголовок\n\nтекст",
+    "roundtrip": "rich",
+    "plain": "Заголовок\n\nтекст",
+    "telegram": "<b>Заголовок</b>\n\nтекст"
+  },
+  {
+    "name": "heading 3",
+    "markdown": "### Подзаголовок\n\nтекст",
+    "roundtrip": "rich",
+    "plain": "Подзаголовок\n\nтекст",
+    "telegram": "<b>Подзаголовок</b>\n\nтекст"
+  },
+  {
+    "name": "bullet list",
+    "markdown": "- а\n- б",
+    "roundtrip": "rich",
+    "plain": "• а\n• б",
+    "telegram": "• а\n• б"
+  },
+  {
+    "name": "ordered list",
+    "markdown": "1. а\n2. б",
+    "roundtrip": "rich",
+    "plain": "1. а\n2. б",
+    "telegram": "1. а\n2. б"
+  },
+  {
+    "name": "quote",
+    "markdown": "> цитата",
+    "roundtrip": "rich",
+    "plain": "цитата",
+    "telegram": "<blockquote>цитата</blockquote>"
+  },
+  {
+    "name": "http link",
+    "markdown": "[сайт](https://example.kz)",
+    "roundtrip": "rich",
+    "plain": "сайт (https://example.kz)",
+    "telegram": "<a href=\"https://example.kz\">сайт</a>"
+  },
+  {
+    "name": "link text escape",
+    "markdown": "[a \\] b](https://example.kz)",
+    "roundtrip": "rich",
+    "plain": "a ] b (https://example.kz)",
+    "telegram": "<a href=\"https://example.kz\">a ] b</a>"
+  },
+  {
+    "name": "unsafe protocol literal",
+    "markdown": "[x](javascript:alert(1))",
+    "roundtrip": "plain",
+    "plain": "[x](javascript:alert(1))",
+    "telegram": "[x](javascript:alert(1))"
+  },
+  {
+    "name": "link url identical to text",
+    "markdown": "[https://example.kz](https://example.kz)",
+    "roundtrip": "rich",
+    "plain": "https://example.kz",
+    "telegram": "<a href=\"https://example.kz\">https://example.kz</a>"
+  },
+  {
+    "name": "math star",
+    "markdown": "5 * 3 = 15",
+    "roundtrip": "rich",
+    "plain": "5 * 3 = 15",
+    "telegram": "5 * 3 = 15"
+  },
+  {
+    "name": "blank lines plain",
+    "markdown": "a\n\n\nb",
+    "roundtrip": "plain",
+    "plain": "a\n\n\nb",
+    "telegram": "a\n\n\nb"
+  },
+  {
+    "name": "paren delimiter",
+    "markdown": "1) пункт",
+    "roundtrip": "plain",
+    "plain": "1) пункт",
+    "telegram": "1) пункт"
+  },
+  {
+    "name": "escaped star",
+    "markdown": "\\*сноска",
+    "roundtrip": "plain",
+    "plain": "*сноска",
+    "telegram": "*сноска"
+  },
+  {
+    "name": "hard break",
+    "markdown": "строка\nстрока",
+    "roundtrip": "rich",
+    "plain": "строка\nстрока",
+    "telegram": "строка\nстрока"
+  },
+  {
+    "name": "crlf fallback",
+    "markdown": "a\r\n\r\nb",
+    "roundtrip": "plain",
+    "plain": "a\r\n\r\nb",
+    "telegram": "a\r\n\r\nb"
+  },
+  {
+    "name": "unpaired stars literal",
+    "markdown": "цена ** без пары",
+    "roundtrip": "rich",
+    "plain": "цена ** без пары",
+    "telegram": "цена ** без пары"
+  },
+  {
+    "name": "unsupported heading 1 literal",
+    "markdown": "# Heading",
+    "roundtrip": "plain",
+    "plain": "# Heading",
+    "telegram": "# Heading"
+  },
+  {
+    "name": "fenced code literal",
+    "markdown": "```\nкод\n```",
+    "roundtrip": "plain",
+    "plain": "```\nкод\n```",
+    "telegram": "```\nкод\n```"
+  },
+  {
+    "name": "image literal",
+    "markdown": "![img](x.png)",
+    "roundtrip": "plain",
+    "plain": "![img](x.png)",
+    "telegram": "![img](x.png)"
+  },
+  {
+    "name": "html literal",
+    "markdown": "<b>тег</b>",
+    "roundtrip": "plain",
+    "plain": "<b>тег</b>",
+    "telegram": "&lt;b&gt;тег&lt;/b&gt;"
+  },
+  {
+    "name": "literal arithmetic operators",
+    "markdown": "2*(3+4)*5",
+    "roundtrip": "rich",
+    "plain": "2*(3+4)*5",
+    "telegram": "2*(3+4)*5"
+  },
+  {
+    "name": "quoted heading",
+    "markdown": "> ## Заголовок",
+    "roundtrip": "rich",
+    "plain": "Заголовок",
+    "telegram": "<blockquote><b>Заголовок</b></blockquote>"
+  },
+  {
+    "name": "marked list hard break",
+    "markdown": "- **один\n  два**",
+    "roundtrip": "rich",
+    "plain": "• один\n  два",
+    "telegram": "• <b>один\n  два</b>"
+  },
+  {
+    "name": "parenthesis in link label",
+    "markdown": "[суд (решение](https://example.kz)",
+    "roundtrip": "rich",
+    "plain": "суд (решение (https://example.kz)",
+    "telegram": "<a href=\"https://example.kz\">суд (решение</a>"
+  }
+]

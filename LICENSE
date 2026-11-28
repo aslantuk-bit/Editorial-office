@@ -1,0 +1,56 @@
+Copyright (c) 2026 TAS. Все права защищены. All rights reserved.
+
+ЛИЦЕНЗИЯ «ТОЛЬКО ПРОСМОТР»
+
+1. Исходный код, документация и другие материалы этого репозитория (далее —
+   «Программа») опубликованы только для ознакомления. Публикация не означает
+   предоставление каких-либо прав на Программу.
+
+2. Без отдельного предварительного письменного согласия правообладателя
+   запрещается использовать, запускать, копировать, воспроизводить, изменять,
+   переводить, создавать производные произведения, распространять, публиковать,
+   сублицензировать, продавать Программу или её часть, а также использовать её
+   для обучения или настройки моделей машинного обучения.
+
+3. Просмотр кода на сайте GitHub и создание копии репозитория средствами GitHub
+   допускаются в пределах, предусмотренных Условиями использования GitHub. Такая
+   копия не даёт права на какое-либо иное использование.
+
+4. Согласие действует только в том объёме, на тот срок и для того лица, которые
+   прямо указаны в нём. Запросить согласие можно у правообладателя через профиль
+   владельца репозитория на GitHub.
+
+5. Сторонние компоненты в каталоге static/vendor распространяются на условиях
+   их собственных лицензий (static/vendor/LICENSES.txt). Настоящая лицензия на
+   них не распространяется.
+
+6. Программа предоставляется «как есть», без каких-либо гарантий. Правообладатель
+   не отвечает за любой ущерб, возникший в связи с Программой или её использованием.
+
+---
+
+VIEW-ONLY LICENSE
+
+1. The source code, documentation and other materials in this repository (the
+   "Software") are published for reference only. Publication does not grant any
+   rights in the Software.
+
+2. Without the copyright holder's separate prior written consent, you may not use,
+   run, copy, reproduce, modify, translate, create derivative works of, distribute,
+   publish, sublicense or sell the Software or any part of it, or use it to train
+   or tune machine learning models.
+
+3. Viewing the code on GitHub and forking the repository through GitHub's own
+   functionality are permitted to the extent required by the GitHub Terms of
+   Service. Such a fork grants no other right of use.
+
+4. Consent applies only to the scope, term and person expressly stated in it.
+   Consent may be requested from the copyright holder through the repository
+   owner's GitHub profile.
+
+5. Third-party components in static/vendor are distributed under their own
+   licenses (static/vendor/LICENSES.txt). This license does not apply to them.
+
+6. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND. THE COPYRIGHT
+   HOLDER SHALL NOT BE LIABLE FOR ANY DAMAGES ARISING FROM OR IN CONNECTION WITH
+   THE SOFTWARE OR ITS USE.

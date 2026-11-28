@@ -1,0 +1,13 @@
+// Read-only installed smoke: no POST, source reading, model call or project creation.
+const fs=require('node:fs'),assert=require('node:assert/strict');
+const{installLiveReadOnlyGuard}=require('./live_guard.cjs');
+const{chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
+(async()=>{const token=fs.readFileSync('data/session.key','utf8').trim(),base='http://127.0.0.1:6420';const browser=await chromium.launch({executablePath:'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:true});try{
+ const context=await browser.newContext({viewport:{width:1440,height:1024},extraHTTPHeaders:{'X-Editorial-Session':token}}),page=await context.newPage(),errors=[],guard=installLiveReadOnlyGuard(context);page.on('pageerror',e=>errors.push(e.message));
+ const get=async p=>{const r=await context.request.get(base+p);assert.ok(r.ok());return r.json()},projects=await get('/api/projects'),config=await get('/api/config');assert.ok(Array.isArray(projects));
+ const script=await context.request.get(base+'/projects.js');assert.equal(script.status(),200);
+ await page.goto(base+'/#access='+token);await page.locator('[data-view=projects]').click();await page.locator('#projects-view h1').waitFor();assert.equal(await page.locator('#projects-view h1').textContent(),'Проекты для публикации');
+ await page.setViewportSize({width:390,height:844});assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);await page.setViewportSize({width:1440,height:1024});
+ await page.locator('[data-view=research]').click();await page.locator('[data-topic-url]').first().waitFor();assert.ok(await page.locator('[data-reject-topic]').count()>0);await page.locator('[data-topic-url]').first().click();await page.locator('#project-instructions').waitFor();assert.equal(await page.locator('#source-url').count(),0);assert.equal(await page.locator('#project-instructions').getAttribute('maxlength'),'4000');await page.screenshot({path:'artifacts/installed-project-brief.png',fullPage:true});await page.locator('#cancel-modal').click();assert.deepEqual(errors,[]);
+ guard.assertNoWrites();fs.writeFileSync('artifacts/installed-projects-smoke.json',JSON.stringify({read_only:true,projects:projects.length,eligible_cloud_profiles:config.providers.filter(p=>p.kind==='cloud'&&['responses','anthropic'].includes(p.web_search)&&p.base_url&&p.model).length,brief_dialog:true,rejection_button:true,mobile_overflow:false,production_writes:0,cloud_calls:0,errors},null,2));console.log('PASS installed project UI: brief instead of manual source form, projects page, rejection button, cloud capability, mobile; read-only');
+ }finally{await browser.close()}})().catch(e=>{console.error(e);process.exit(1)});
