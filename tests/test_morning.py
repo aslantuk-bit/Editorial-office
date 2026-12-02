@@ -275,3 +275,22 @@ class RetryTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class NoDashTests(unittest.TestCase):
+    def test_model_pass_then_mechanical_fallback(self):
+        from studio.morning import MorningPicks, nodash
+        class Fixer(Fake):
+            def complete(self, messages, schema=None):
+                self.calls.append(1)
+                import json
+                texts = json.loads(messages[-1]['content'])
+                return {k: v.replace(' — ', ': ') if k == 'body' else v for k, v in texts.items()}
+        store = Store(Path(tempfile.mkdtemp()) / 'db')
+        w = Fixer();svc = MorningPicks(store, w, Fake(), Fake(), sleep=lambda s: None)
+        post, langs = svc.undash({'title': 'Итог — ноль', 'body': 'Закон — шутка'}, {'kk_title': 'Т', 'kk_body': 'Заң — әзіл', 'en_title': '', 'en_body': ''})
+        self.assertEqual(post, {'title': 'Итог - ноль', 'body': 'Закон: шутка'})
+        self.assertEqual(langs['kk_body'], 'Заң - әзіл');self.assertEqual(len(w.calls), 1)
+        clean = MorningPicks(store, Fake(), Fake(), Fake(), sleep=lambda s: None)
+        self.assertEqual(clean.undash({'title': 'А', 'body': 'Б'}, {'kk_title': '', 'kk_body': '', 'en_title': '', 'en_body': ''})[0], {'title': 'А', 'body': 'Б'})
+        self.assertEqual(nodash('2024–2025'), '2024-2025')
