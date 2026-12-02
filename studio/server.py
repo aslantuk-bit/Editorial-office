@@ -1,6 +1,7 @@
 
 """Local-only JSON API and static interface."""
 import json
+from .morning import AI_NOTE
 import mimetypes
 import os
 import re
@@ -64,6 +65,7 @@ class Application:
     def __init__(self,store):
         self.store=store
         self.executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix="editorial")
+        self.pick_executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix="pick-rewrite")
         self.store.interrupt_jobs()
         self.profiles=Profiles(store)
         from .translations import Translations
@@ -97,6 +99,8 @@ class Application:
                 con.execute("UPDATE publication_deliveries SET status='blocked',error=?,updated_at=? WHERE target_id!='manual' AND status IN ('planned','queued')",('Прежнее подключение Postiz отключено. Выберите встроенный аккаунт и согласуйте новую отправку.',now()))
                 con.execute("INSERT OR REPLACE INTO settings VALUES('native_delivery_migrated','true')")
         self.scheduler=Scheduler(self)
+        from .plan import Plan
+        self.plan=Plan(self)
         self.auth_token=secrets.token_urlsafe(32)
         self.receipt_key=self.store.setting('receipt_key')
         if not self.receipt_key:
@@ -171,7 +175,8 @@ class Application:
             if configs:leases.enter_context(ModelLease(configs[0],progress=progress))
             yield
     def start_daily(self,allow_external=False,force=False,cloud_consent=None,day=None):
-        from .daily import DailyDraft,DailyError
+        """Утренняя подборка: три коротких поста, автор только выбирает."""
+        from .morning import MorningPicks
         if not isinstance(force,bool):raise ValueError('Неверный режим повторного поиска')
         day=day or datetime.now(ZoneInfo('Asia/Almaty')).date().isoformat()
         previous=self.store.daily_run(day)
@@ -179,24 +184,201 @@ class Application:
             return previous
         if not any(r['enabled'] for r in self.sources.list()) and not self.store.setting('candidate_bank',{}):raise ValueError('Включите публичные источники перед подготовкой выпуска')
         provider,reviewer=self.model_pair('prepare',allow_external,cloud_consent)
-        selector=self.search_model(allow_external,cloud_consent,research=False)  # topic choice only completes
+        selector=self.search_model(allow_external,cloud_consent,research=False)
         job,fresh=self.store.reserve_daily(day,uuid.uuid4().hex,force=force)
         if not fresh:return job
         def progress(stage,message):
             job.update(stage=stage,message=message,updated_at=now());self.store.update_daily(job)
         def execute():
-            job['status']='running';self.store.update_daily(job)
+            job['status']='running';self.store.update_daily(job);service=None
             try:
-                service=DailyDraft(self.store,provider,reviewer,selector=selector,lease_factory=lambda:self.model_lease(provider,reviewer,progress,searcher=selector),signer=self.source_receipt,progress=progress,discoverer=lambda feeds:self.research.run())
-                result=service.run(day,job['id'])
+                service=MorningPicks(self.store,provider,reviewer,selector,discoverer=lambda:self.research.run(),signer=self.source_receipt,progress=progress,
+                                     lease_factory=lambda:self.model_lease(provider,reviewer,progress,searcher=selector))
+                result=service.run(day.split('+')[0],job['id'])
                 job.update(result,status='done',stage='finished',updated_at=now())
             except Exception as e:
-                job.update(status='failed',stage='failed',error=str(e) if isinstance(e,ValueError) else 'Подготовка выпуска прервана. Найденные материалы сохранены.',updated_at=now())
-                if isinstance(e,DailyError):job['material_id']=e.material_id
+                job.update(status='failed',stage='failed',error=str(e) if isinstance(e,ValueError) else 'Подборка прервана. Готовые посты сохранены.',updated_at=now())
                 save_model_output(self.store,e)
+            errors=getattr(service,'errors',None)
+            if isinstance(errors,list) and errors:job['attempt_errors']=[str(x) for x in errors[-12:]]
             self.store.update_daily(job)
         self.executor.submit(execute)
         return job
+    def schedule_consent(self):
+        # The author already allowed these cloud models for the morning schedule; the same consent covers «Подобрать ещё».
+        schedule=self.store.setting('daily_schedule',{}) or {}
+        return schedule.get('cloud_consent') or {}
+    def start_more_picks(self):
+        today=datetime.now(ZoneInfo('Asia/Almaty')).date().isoformat()
+        with self.store.connect() as con:
+            rows=[json.loads(r[0]) for r in con.execute("SELECT data FROM daily_runs WHERE day=? OR day LIKE ?",(today,today+'+%'))]
+        running=next((r for r in rows if r['status'] in ('queued','running')),None)
+        if running:return running
+        consent=self.schedule_consent()
+        day=today if not any(r['day']==today for r in rows) else today+'+'+datetime.now(timezone.utc).strftime('%H%M%S')
+        return self.start_daily(allow_external=bool(consent),cloud_consent=consent,day=day)
+    def picks_view(self):
+        today=datetime.now(ZoneInfo('Asia/Almaty')).date().isoformat()
+        materials=[m for m in self.store.list() if m.get('pick') and not m.get('archived_at')]
+        waiting=sorted([m for m in materials if m['status']!='approved'],key=lambda m:m['created_at'],reverse=True)
+        chosen=sorted([m for m in materials if m['status']=='approved'],key=lambda m:m['pick'].get('published_at',''),reverse=True)[:6]
+        with self.store.connect() as con:
+            runs=[json.loads(r[0]) for r in con.execute("SELECT data FROM daily_runs WHERE day=? OR day LIKE ?",(today,today+'+%'))]
+        runs.sort(key=lambda r:r.get('created_at',''))
+        run=runs[-1] if runs else None
+        if run and run['status']=='failed':
+            # Сбои не вываливаются на автора: он видит, что подборка повторится сама.
+            retries=self.store.setting('morning_retries',{}).get(today,0)
+            auto=retries<3 and run['day']==today and self.scheduler.status()['schedule']['enabled']
+            run={'status':'retrying' if auto else 'failed','day':run['day'],'message':'Подборка задержалась, повторим сама' if auto else 'Не получилось. Нажмите «Подобрать ещё» ещё раз чуть позже.'}
+        busy={m['id']:(self.store.active_job(m['id']) or {}).get('task') for m in materials}
+        view=lambda m:{k:m.get(k) for k in ('id','revision','title','body','kk_body','en_body','origin_url','category','status','created_at','pick')}|{'rewriting':busy[m['id']]=='simpler','translating':busy[m['id']]=='translate_pick','delivering':busy[m['id']]=='deliver_pick'}
+        targets=[{'platform':a['platform'],'name':a.get('remote_name') or a['name']} for a in self.pick_targets()]
+        return {'waiting':[view(m) for m in waiting],'chosen':[view(m) for m in chosen],'run':run,'schedule':self.scheduler.status()['schedule'],'targets':targets,'ai_note':AI_NOTE,'publish_langs':self.store.setting('publish_langs',['ru'])}
+    def start_simpler(self,id,revision):
+        from .morning import MorningPicks
+        material=self.store.get(id)
+        if not material.get('pick'):raise ValueError('Это не пост подборки')
+        if material['revision']!=revision:raise Conflict('Пост изменился. Обновите страницу.')
+        consent=self.schedule_consent()
+        provider,reviewer=self.model_pair('prepare',bool(consent),consent)
+        job=dict(id=uuid.uuid4().hex,material_id=id,task='simpler',status='queued',message='Переписываем проще',created_at=now(),error=None)
+        self.store.reserve_job(id,job)
+        def execute():
+            job['status']='running';self.store.job(job['id'],job)
+            try:
+                service=MorningPicks(self.store,provider,reviewer,None,signer=self.source_receipt)
+                post,fixes,langs=service.simpler(material)
+                pick={**material['pick'],'kk_title':langs['kk_title'],'en_title':langs['en_title'],'fixes':fixes,'rewrites':material['pick'].get('rewrites',0)+1}
+                self.store.update_pick(id,revision,{'title':post['title'],'body':post['body'],'kk_body':langs['kk_body'],'en_body':langs['en_body'],'pick':pick})
+                job.update(status='done',message='Готово')
+            except Exception as e:
+                job.update(status='failed',error=str(e) if isinstance(e,ValueError) else 'Не получилось переписать')
+                save_model_output(self.store,e)
+            self.store.job(job['id'],job)
+        self.pick_executor.submit(execute)
+        return job
+    def edit_pick(self,id,revision,lang,title,body):
+        """Правка автора в карточке. Русскую правку переводим сами; факты не перепроверяем: это текст автора."""
+        if lang not in ('ru','kk','en'):raise ValueError('Неизвестный язык')
+        if not isinstance(title,str) or not isinstance(body,str) or not title.strip() or not body.strip():raise ValueError('Заголовок и текст не могут быть пустыми')
+        if len(title)>300 or len(body)>20000:raise ValueError('Слишком длинный текст')
+        material=self.store.get(id)
+        if not material.get('pick'):raise ValueError('Это не пост подборки')
+        if self.store.active_job(id):raise Conflict('Дождитесь, пока закончится перевод или переписывание')
+        title=title.strip();body=body.strip()
+        if lang=='ru':
+            changed=title!=material['title'] or body!=material['body']
+            result=self.store.update_pick(id,revision,{'title':title,'body':body,'pick':{**material['pick'],'edited_by_author':True}})
+            if changed:self.start_pick_translation(id)
+            return result
+        field,key=('kk_body','kk_title') if lang=='kk' else ('en_body','en_title')
+        return self.store.update_pick(id,revision,{field:body,'pick':{**material['pick'],key:title}})
+    def start_pick_translation(self,id):
+        from .morning import MorningPicks
+        consent=self.schedule_consent()
+        provider,reviewer=self.model_pair('prepare',bool(consent),consent)
+        job=dict(id=uuid.uuid4().hex,material_id=id,task='translate_pick',status='queued',message='Обновляю перевод',created_at=now(),error=None)
+        self.store.reserve_job(id,job)
+        def execute():
+            job['status']='running';self.store.job(job['id'],job)
+            try:
+                service=MorningPicks(self.store,provider,reviewer,None)
+                for _ in range(3):
+                    m=self.store.get(id)
+                    langs=service.translate({'title':m['title'],'body':m['body']})
+                    if not langs['kk_body'] or not langs['en_body']:raise ValueError('Перевод не получился')
+                    try:
+                        self.store.update_pick(id,m['revision'],{'kk_body':langs['kk_body'],'en_body':langs['en_body'],'pick':{**m['pick'],'kk_title':langs['kk_title'],'en_title':langs['en_title']}})
+                        break
+                    except Conflict:continue
+                job.update(status='done',message='Готово')
+            except Exception as e:
+                job.update(status='failed',error=str(e) if isinstance(e,ValueError) else 'Перевод не обновился')
+            self.store.job(job['id'],job)
+        self.pick_executor.submit(execute)
+        return job
+    PICK_PLATFORMS=('telegram','facebook','instagram')
+    def pick_targets(self):
+        return [a for a in self.accounts.public()['accounts'] if a['platform'] in self.PICK_PLATFORMS and a.get('verified') and a.get('key_present')]
+    def publish_pick(self,id,revision):
+        material=self.store.get(id)
+        if material['status']!='approved':material=self.store.publish_pick(id,revision)
+        if self.pick_targets() and not self.store.active_job(id):self.start_pick_delivery(id)
+        return material
+    def pick_cover(self,id):
+        """Instagram cover preview: exactly the picture start_pick_delivery will render for this title."""
+        import base64
+        from .cover import render_cover
+        m=self.store.get(id)
+        if not m.get('pick'):raise KeyError(id)
+        title=m['title'];cache=self.__dict__.setdefault('_cover_cache',{})
+        if title not in cache:
+            if len(cache)>=24:cache.pop(next(iter(cache)))
+            cache[title]='data:image/jpeg;base64,'+base64.b64encode(render_cover(title)).decode()
+        return {'id':id,'title':title,'image':cache[title]}
+    def start_pick_delivery(self,id):
+        job=dict(id=uuid.uuid4().hex,material_id=id,task='deliver_pick',status='queued',message='Публикую',created_at=now(),error=None)
+        self.store.reserve_job(id,job)
+        def execute():
+            import time as _time
+            from .delivery import DeliveryUnknown
+            job['status']='running';self.store.job(job['id'],job)
+            try:
+                client=self.accounts.client();cover={}
+                def cover_media(title):
+                    # One cover per job, hosted on the author's page; every platform gets the same picture.
+                    if title not in cover:
+                        page=next((a for a in client.accounts if a['platform']=='facebook' and a.get('verified')),None)
+                        if not page:cover[title]=ValueError('Для обложки подключите Facebook-страницу')
+                        else:
+                            try:
+                                from .cover import render_cover,host_on_facebook_page,clean_title
+                                cover[title]={'kind':'image','url':host_on_facebook_page(page['target'],page['token'],render_cover(title)),'alt_text':clean_title(title)}
+                            except Exception as e:cover[title]=e if isinstance(e,ValueError) else ValueError('Обложка не получилась')
+                    return cover[title]
+                for account in self.pick_targets():
+                    platform=account['platform'];m=self.store.get(id)
+                    done=(m['pick'].get('deliveries') or {}).get(platform,{})
+                    if done.get('status') in ('published','unknown'):continue   # never post twice
+                    from .compose import compose,langs_of,LIMITS
+                    langs=langs_of(m,self.store.setting('publish_langs',['ru']));note=None
+                    content,footer=compose(m,langs)
+                    if langs!=['ru'] and len(content)+len(footer)+2>LIMITS.get(platform,63206):
+                        content,footer=compose(m,['ru']);note='Два языка не поместились в лимит площадки — ушёл русский'
+                    media=cover_media(m['title'])
+                    if isinstance(media,Exception):
+                        if platform=='instagram':
+                            self.store.set_pick_delivery(id,platform,{'status':'skipped' if 'подключите' in str(media) else 'failed','error':str(media)});continue
+                        media=None   # Telegram and Facebook still get the text
+                    try:
+                        result=client.create_post(account['id'],platform,content,media,footer=footer)
+                        for _ in range(10):
+                            if not (isinstance(result,dict) and result.get('pending')):break
+                            _time.sleep(30);result=client.create_post(account['id'],platform,content,media,pending=result,footer=footer)
+                        post_id=result.get('post_id') if isinstance(result,dict) else None
+                        self.store.set_pick_delivery(id,platform,{'status':'published' if post_id else 'unknown','post_id':post_id,'account':account.get('remote_name') or account['name'],'langs':['ru'] if note else langs,**({'note':note} if note else {})})
+                    except DeliveryUnknown as e:
+                        self.store.set_pick_delivery(id,platform,{'status':'unknown','error':str(e)})
+                    except Exception as e:
+                        self.store.set_pick_delivery(id,platform,{'status':'failed','error':str(e) if isinstance(e,ValueError) else 'Площадка не ответила'})
+                job.update(status='done',message='Готово')
+            except Exception as e:
+                job.update(status='failed',error=str(e) if isinstance(e,ValueError) else 'Публикация прервана')
+            self.store.job(job['id'],job)
+        self.pick_executor.submit(execute)
+        return job
+    def dismiss_pick(self,id,revision):
+        material=self.store.get(id)
+        if not material.get('pick'):raise ValueError('Это не пост подборки')
+        result=self.store.archive(id,revision,True)
+        url=material.get('origin_url')
+        if url:
+            # «Не то» учит отбор: тема больше не предлагается.
+            with self.store.connect() as con:
+                con.execute('INSERT OR REPLACE INTO topic_decisions VALUES(?,?,NULL,?)',(url,'rejected',now()))
+                con.execute('INSERT OR REPLACE INTO rejected_topics VALUES(?,?)',(url,json.dumps({'url':url,'title':material['pick'].get('source_title') or material['title']},ensure_ascii=False)))
+        return result
     def start_research(self,full=False):
         if type(full) is not bool:raise ValueError('Неверный режим обхода')
         with self.research_lock:
@@ -483,6 +665,26 @@ class Application:
             if len(parts)==4 and parts[:2]==['api','deliveries'] and method=='POST':
                 if parts[3]=='cancel':return 200,self.distribution.cancel_delivery(parts[2])
                 if parts[3]=='confirm':return 200,self.distribution.confirm_published(parts[2],data.get('url'),data.get('note',''))
+            if path=='/api/plan' and method=='GET':return 200,self.plan.view()
+            if len(parts)==4 and parts[:3]==['api','plan','week'] and method=='GET':return 200,self.plan.view(parts[3])
+            if path=='/api/plan/template' and method=='POST':return 200,{'template':self.plan.save_template(data)}
+            if path=='/api/plan/langs' and method=='POST':
+                from .compose import validate_langs
+                langs=validate_langs(data.get('langs'));self.store.set_setting('publish_langs',langs);return 200,{'langs':langs}
+            if path=='/api/picks':
+                if method=='GET':return 200,self.picks_view()
+                if method=='POST':return 202,self.start_more_picks()
+            if len(parts)==4 and parts[:2]==['api','picks'] and parts[3]=='cover' and method=='GET':return 200,self.pick_cover(parts[2])
+            if len(parts)==4 and parts[:2]==['api','picks'] and method=='POST':
+                revision=data.get('revision')
+                if parts[3]=='publish':return 200,self.publish_pick(parts[2],revision)
+                if parts[3]=='plan':return 200,self.plan.schedule(parts[2],data.get('at'))
+                if parts[3]=='langs':
+                    from .compose import validate_langs
+                    return 200,self.store.set_pick_langs(parts[2],validate_langs(data.get('langs')))
+                if parts[3]=='simpler':return 202,self.start_simpler(parts[2],revision)
+                if parts[3]=='dismiss':return 200,self.dismiss_pick(parts[2],revision)
+                if parts[3]=='edit':return 200,self.edit_pick(parts[2],revision,data.get('lang','ru'),data.get('title'),data.get('body'))
             if path=='/api/daily':
                 if method=='POST':return 202,self.start_daily(data.get('allow_external',False),data.get('force',False),data.get('cloud_consent'))
                 if method=='GET':
@@ -627,7 +829,7 @@ def make_handler(app):
                     return self.send(404,{"error":"Файл не найден"})
                 ctype="text/javascript; charset=utf-8" if m.group(3)=="js" else "text/css; charset=utf-8"
                 return self.send(200,file.read_bytes(),ctype)
-            if self.command=="GET" and path in ("/","/app.js","/projects.js","/release.js","/decisions.js","/style.css"):
+            if self.command=="GET" and path in ("/","/app.js","/projects.js","/release.js","/decisions.js","/picks.js","/plan.js","/style.css"):
                 filename={" /":"index.html"}.get(" "+path) if path=="/" else path[1:]
                 file=STATIC/filename
                 if not file.exists(): return self.send(404,{"error":"Файл не найден"})

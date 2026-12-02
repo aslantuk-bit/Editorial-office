@@ -29,7 +29,7 @@ class DailyAPITests(unittest.TestCase):
     def test_matching_cloud_snapshot_is_accepted_without_real_network(self):
         p=self.app.profiles.save({'name':'Cloud','kind':'cloud','base_url':'https://example.com/v1','model':'test'})
         self.store.set_setting('roles',{'prepare':p['id'],'review':p['id']})
-        with patch('studio.daily.DailyDraft') as service:
+        with patch('studio.morning.MorningPicks') as service:
             service.return_value.run.return_value={'outcome':'no_draft','material_id':None,'message':'Учебный результат'}
             status,job=self.app.dispatch('POST','/api/daily',{'allow_external':True,'cloud_consent':{p['id']:p['revision']}})
             self.assertEqual(status,202)
@@ -39,12 +39,12 @@ class DailyAPITests(unittest.TestCase):
         self.store.set_setting('roles',{'prepare':writer['id'],'review':writer['id'],'search':finder['id']})
         status,result=self.app.dispatch('POST','/api/daily',{'allow_external':True,'cloud_consent':{writer['id']:writer['revision']}})
         self.assertEqual(status,422,result)
-        with patch('studio.daily.DailyDraft') as service:
+        with patch('studio.morning.MorningPicks') as service:
             service.return_value.run.return_value={'outcome':'no_draft','material_id':None,'message':'Учебный результат'}
             status,job=self.app.dispatch('POST','/api/daily',{'allow_external':True,'cloud_consent':{writer['id']:writer['revision'],finder['id']:finder['revision']}})
             self.assertEqual(status,202,job);self.app.executor.submit(lambda:None).result()
             args,kwargs=service.call_args
-        self.assertEqual((args[1].config['model'],args[2].config['model'],kwargs['selector'].config['model']),('writer','writer','finder'))
+        self.assertEqual((args[1].config['model'],args[2].config['model'],args[3].config['model']),('writer','writer','finder'))
     def test_network_ready_needs_one_resolving_host(self):
         from studio import sources
         def fail(host,port):raise OSError('DNS недоступен')
@@ -56,7 +56,7 @@ class DailyAPITests(unittest.TestCase):
     def test_legacy_cloud_has_a_confirmable_revision(self):
         self.store.set_setting('model',{'base_url':'https://example.com/v1','model':'test','key_env':'EDITORIAL_TEST_KEY','allow_external':True})
         cfg=self.app.config();self.assertTrue(cfg['model_revision'])
-        with patch('studio.daily.DailyDraft') as service:
+        with patch('studio.morning.MorningPicks') as service:
             service.return_value.run.return_value={'outcome':'no_draft','material_id':None,'message':'Учебный результат'}
             status,job=self.app.dispatch('POST','/api/daily',{'allow_external':True,'cloud_consent':{'legacy':cfg['model_revision']}})
             self.assertEqual(status,202)
@@ -65,7 +65,7 @@ class DailyAPITests(unittest.TestCase):
         def complete(*args):
             release.wait(2)
             return {'outcome':'no_draft','material_id':None,'message':'Нет проверенных кандидатов'}
-        with patch('studio.daily.DailyDraft') as service:
+        with patch('studio.morning.MorningPicks') as service:
             service.return_value.run.side_effect=complete
             s1,j1=self.app.dispatch('POST','/api/daily',{})
             s2,j2=self.app.dispatch('POST','/api/daily',{})

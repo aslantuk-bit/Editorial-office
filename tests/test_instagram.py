@@ -50,6 +50,25 @@ class InstagramTests(unittest.TestCase):
   with self.assertRaises(DeliveryUnknown):self.client(send).create_post('ig','instagram','Caption',media=IMAGE)
   self.assertEqual(sum(x[1].endswith('/media_publish') for x in self.calls),1)
 
+class InstagramViaPageTests(unittest.TestCase):
+ def test_page_token_publishes_through_facebook_graph(self):
+  calls=[]
+  def send(host,path,token,payload=None,write=False):
+   calls.append((host,path,write))
+   if path.endswith('/321?fields=id,username'):return {'id':'321','username':'author'}
+   if '/content_publishing_limit?' in path:return {'data':[{'quota_usage':0,'config':{'quota_total':100}}]}
+   if path.endswith('/media'):return {'id':'700'}
+   if '?fields=status_code' in path:return {'id':'700','status_code':'FINISHED'}
+   if path.endswith('/media_publish'):return {'id':'900'}
+   raise AssertionError(path)
+  c=NativeClient([{'id':'ig','platform':'instagram','target':'321','verified':True,'token':'EAApage'}],transport=send)
+  self.assertEqual(c.verify(c.accounts[0])['remote_name'],'author')
+  self.assertEqual(c.create_post('ig','instagram','Жазба',media=IMAGE)['post_id'],'900')
+  self.assertEqual({x[0] for x in calls},{'graph.facebook.com'})
+ def test_unlinked_instagram_is_rejected(self):
+  c=NativeClient([{'id':'ig','platform':'instagram','target':'321','verified':True,'token':'EAApage'}],transport=lambda *a,**k:{'id':'999'})
+  with self.assertRaises(DeliveryRejected):c.verify(c.accounts[0])
+
 class InstagramDistributionTests(unittest.TestCase):
  def setUp(self):
   self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup);self.store=Store(Path(self.tmp.name)/'db');self.s=Distribution(self.store)
@@ -109,3 +128,63 @@ class VideoSnapshotTests(unittest.TestCase):
   self.assertEqual(v['media']['privacy'],'unlisted')
   newer=self.s.edit_variant(v['id'],v['revision'],'Описание',media={**media,'privacy':'public'})
   self.assertEqual(newer['status'],'draft');self.assertNotEqual(v['content_hash'],newer['content_hash'])
+
+class CoverEverywhereTests(unittest.TestCase):
+ COVER={'kind':'image','url':'https://cdn.example.org/cover.jpg','alt_text':'Обложка'}
+ def tg(self,photo_fails=False):
+  calls=[]
+  def send(host,path,token,payload=None,write=False):
+   calls.append((path.rsplit('/',1)[-1],payload))
+   method=path.rsplit('/',1)[-1]
+   if method=='getMe':return {'result':{'id':7,'is_bot':True}}
+   if method=='getChat':return {'result':{'id':-1001,'type':'channel','title':'Код Права'}}
+   if method=='getChatMember':return {'result':{'user':{'id':7},'status':'administrator','can_post_messages':True}}
+   if method=='sendPhoto':
+    if photo_fails:raise DeliveryRejected('bad photo')
+    return {'ok':True,'result':{'message_id':10,'chat':{'id':-1001}}}
+   if method=='sendMessage':return {'ok':True,'result':{'message_id':11,'chat':{'id':-1001}}}
+   raise AssertionError(path)
+  return NativeClient([{'id':'t','platform':'telegram','target':'-1001','verified':True,'token':'1:x'}],transport=send),calls
+ def test_short_post_is_one_photo_with_caption(self):
+  c,calls=self.tg();r=c.create_post('t','telegram','Коротко',media=self.COVER)
+  self.assertEqual(r['post_id'],'10');sent=[x for x in calls if x[0].startswith('send')]
+  self.assertEqual([x[0] for x in sent],['sendPhoto']);self.assertEqual(sent[0][1]['caption'],'Коротко')
+ def test_long_post_is_cover_then_text(self):
+  c,calls=self.tg();r=c.create_post('t','telegram','я'*1500,media=self.COVER)
+  sent=[x for x in calls if x[0].startswith('send')]
+  self.assertEqual([x[0] for x in sent],['sendPhoto','sendMessage']);self.assertNotIn('caption',sent[0][1]);self.assertEqual(r['post_id'],'11')
+ def test_rejected_cover_still_sends_text(self):
+  c,calls=self.tg(photo_fails=True);r=c.create_post('t','telegram','Текст',media=self.COVER)
+  self.assertEqual(r['post_id'],'11');self.assertEqual(calls[-1][0],'sendMessage')
+ def test_facebook_posts_photo_with_message(self):
+  calls=[]
+  def send(host,path,token,payload=None,write=False):
+   calls.append((path,payload))
+   if 'me?fields' in path:return {'id':'55','name':'Код Права','category':'СМИ'}
+   if path.endswith('/55/photos'):return {'id':'9','post_id':'55_9'}
+   raise AssertionError(path)
+  c=NativeClient([{'id':'f','platform':'facebook','target':'55','verified':True,'token':'EAA'}],transport=send)
+  self.assertEqual(c.create_post('f','facebook','Текст',media=self.COVER)['post_id'],'55_9')
+  self.assertEqual(calls[-1][1],{'url':self.COVER['url'],'message':'Текст','published':True})
+
+class AiNoteTests(unittest.TestCase):
+ NOTE='При подготовке публикации использован ИИ'
+ def test_telegram_text_escaped_and_note_in_italics(self):
+  c,calls=CoverEverywhereTests().tg()
+  c.create_post('t','telegram','Цена <500> & kod_prava',footer=self.NOTE)
+  p=calls[-1][1];self.assertEqual(p['parse_mode'],'HTML')
+  self.assertEqual(p['text'],'Цена &lt;500&gt; &amp; kod_prava\n\n<i>'+self.NOTE+'</i>')
+ def test_telegram_caption_carries_note(self):
+  c,calls=CoverEverywhereTests().tg()
+  c.create_post('t','telegram','Коротко',media=CoverEverywhereTests.COVER,footer=self.NOTE)
+  p=[x for x in calls if x[0]=='sendPhoto'][0][1];self.assertEqual((p['caption'],p['parse_mode']),('Коротко\n\n<i>'+self.NOTE+'</i>','HTML'))
+ def test_facebook_gets_plain_note_last(self):
+  calls=[]
+  def send(host,path,token,payload=None,write=False):
+   calls.append(payload)
+   return {'id':'55','name':'К','category':'СМИ'} if 'me?fields' in path else {'id':'55_1'}
+  c=NativeClient([{'id':'f','platform':'facebook','target':'55','verified':True,'token':'EAA'}],transport=send)
+  c.create_post('f','facebook','Текст',footer=self.NOTE);self.assertEqual(calls[-1]['message'],'Текст\n\n'+self.NOTE)
+ def test_bad_footer_refused(self):
+  c,calls=CoverEverywhereTests().tg()
+  with self.assertRaises(DeliveryRejected):c.create_post('t','telegram','Текст',footer='две\nстроки')

@@ -66,10 +66,31 @@ class Scheduler:
    record.update(job_id=job['id'],status=job['status'])
   except Exception as e:record.update(error=str(e) if isinstance(e,ValueError) else 'Плановый запуск не выполнен; сохранённая работа доступна.',status='failed')
   self.store.set_setting('scheduler_status',record)
+ def retry(self,at=None):
+  """A failed morning is tried again by itself: up to three more times, 40 minutes apart, the same day."""
+  at=at or datetime.now(timezone.utc);local=at.astimezone(ZONE);day=local.date().isoformat()
+  schedule=validate_schedule(self.store.setting('daily_schedule',{}))
+  if not schedule['enabled']:return
+  run=self.store.daily_run(day)
+  if not run or run.get('status')!='failed' or run.get('material_id') or local.hour>=20:return
+  retries=self.store.setting('morning_retries',{})
+  if retries.get(day,0)>=3:return
+  failed=datetime.fromisoformat(run.get('updated_at') or run.get('created_at'))
+  if at-failed<timedelta(minutes=40):return
+  ready=getattr(self.app,'network_ready',None)
+  if ready and not ready():return
+  self.store.set_setting('morning_retries',{day:retries.get(day,0)+1})
+  try:
+   required=self.cloud_targets()
+   job=self.app.start_daily(allow_external=bool(required),cloud_consent=schedule['cloud_consent'],force=True,day=day)
+   self.store.set_setting('scheduler_status',{'day':day,'checked_at':now(),'error':None,'job_id':job['id'],'status':job['status'],'retry':retries.get(day,0)+1})
+  except Exception as e:
+   self.store.set_setting('scheduler_status',{'day':day,'checked_at':now(),'status':'failed','error':str(e) if isinstance(e,ValueError) else 'Повтор подборки не запустился'})
  def _run(self):
   while not self.stop_event.is_set():
    try:
     self.tick()
+    self.retry()
     if hasattr(self.app,'start_research'):
      worker=self.store.setting('research_worker',{});last=worker.get('finished_at')
      due=not last or (datetime.now(timezone.utc)-datetime.fromisoformat(last)).total_seconds()>=1800
@@ -77,6 +98,7 @@ class Scheduler:
     if hasattr(self.app,'start_translations'):self.app.start_translations()
     if hasattr(self.app,'start_screening'):self.app.start_screening()
     if hasattr(self.app,'distribution'):self.app.distribution.process_due()
+    if hasattr(self.app,'plan'):self.app.plan.publish_due()
    except Exception:
     self.store.set_setting('scheduler_worker_error',{'at':now(),'error':'Ошибка фоновой проверки; перезапустите приложение после просмотра очереди.'})
    self.stop_event.wait(20)

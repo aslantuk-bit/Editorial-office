@@ -129,6 +129,67 @@ class Store:
             result=self._save(con,m,"created")
             self._bind_daily(con,m,created_by)
             return result
+    # ---- утренняя подборка: посты, которые автор только выбирает ----
+    PICK_FIELDS = ("kk_body", "en_body", "sources", "angle", "notes", "pick")
+    def create_pick(self,fields,run_id=None):
+        m=self.new_material(fields["title"],fields["category"],fields["body"],fields["origin_url"],run_id)
+        m.update({k:copy.deepcopy(fields[k]) for k in self.PICK_FIELDS if k in fields})
+        with self.connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            if con.execute("SELECT 1 FROM materials WHERE json_extract(data,'$.origin_url')=?",(m["origin_url"],)).fetchone():
+                return None
+            return self._save(con,m,"picked")
+    def update_pick(self,id,expected_revision,changes):
+        allowed={"title","body","kk_body","en_body","notes","pick"}
+        if not isinstance(changes,dict) or set(changes)-allowed: raise ValueError("Недопустимые поля поста")
+        def mutate(_con,m):
+            if not m.get("pick"): raise ValueError("Это не пост подборки")
+            if m["status"]=="approved": raise ValueError("Пост уже выбран для публикации")
+            m.update(copy.deepcopy(changes))
+        return self._change(id,expected_revision,mutate,"rewritten")
+    def publish_pick(self,id,expected_revision):
+        def mutate(_con,m):
+            if not m.get("pick"): raise ValueError("Это не пост подборки")
+            if m["status"]=="approved": return "approve"
+            m["pick"]={**m["pick"],"published_at":now()}
+            m.update(status="approved",approved_revision=m["revision"],review_note="Выбран в утренней подборке")
+            return "approve"
+        return self._change(id,expected_revision,mutate,"approve")
+    def set_pick_plan(self,id,at):
+        """Put an unpublished pick on the publication plan (local ISO minute) or take it off (None)."""
+        for _ in range(5):
+            m=self.get(id)
+            def mutate(_con,current):
+                if not current.get("pick"): raise ValueError("Это не пост подборки")
+                if current["status"]=="approved": raise ValueError("Пост уже опубликован")
+                pick=dict(current["pick"])
+                if at:pick["plan_at"]=at
+                else:pick.pop("plan_at",None)
+                pick.pop("plan_missed",None);current["pick"]=pick
+            try:return self._change(id,m["revision"],mutate,"planned",False)
+            except Conflict:continue
+        raise Conflict("Не удалось сохранить план")
+    def set_pick_langs(self,id,langs):
+        """Languages the unpublished pick goes out in (validated by the caller)."""
+        for _ in range(5):
+            m=self.get(id)
+            def mutate(_con,current):
+                if not current.get("pick"): raise ValueError("Это не пост подборки")
+                if current["status"]=="approved": raise ValueError("Пост уже опубликован")
+                current["pick"]={**current["pick"],"langs":list(langs)}
+            try:return self._change(id,m["revision"],mutate,"langs",False)
+            except Conflict:continue
+        raise Conflict("Не удалось сохранить язык поста")
+    def set_pick_delivery(self,id,platform,record):
+        """Итог отправки на одну площадку; пишется и после выбора поста, ничего другого не меняет."""
+        for _ in range(5):
+            m=self.get(id)
+            def mutate(_con,current):
+                pick=dict(current.get("pick") or {});deliveries=dict(pick.get("deliveries") or {})
+                deliveries[platform]={**record,"at":now()};pick["deliveries"]=deliveries;current["pick"]=pick
+            try:return self._change(id,m["revision"],mutate,"delivered",False)
+            except Conflict:continue
+        raise Conflict("Не удалось записать итог отправки")
     def _bind_daily(self,con,material,run_id):
         if not run_id:return
         row=con.execute("SELECT day,data FROM daily_runs WHERE json_extract(data,'$.id')=?",(run_id,)).fetchone()

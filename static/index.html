@@ -1,13 +1,14 @@
 <!doctype html>
 <html lang="ru">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Редакция — право, жизнь и технологии</title><link rel="stylesheet" href="/vendor/editor-kit.css"><link rel="stylesheet" href="/style.css"><script src="/decisions.js" defer></script><script src="/app.js" defer></script><script src="/projects.js" defer></script><script src="/release.js" defer></script><script type="module" src="/editor/editor.js"></script><script type="module" src="/editor/draft.js"></script></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Редакция — право, жизнь и технологии</title><link rel="stylesheet" href="/vendor/editor-kit.css"><link rel="stylesheet" href="/style.css"><script src="/decisions.js" defer></script><script src="/app.js" defer></script><script src="/projects.js" defer></script><script src="/release.js" defer></script><script src="/picks.js" defer></script><script src="/plan.js" defer></script><script type="module" src="/editor/editor.js"></script><script type="module" src="/editor/draft.js"></script></head>
 <body>
 <a class="skip" href="#main">К материалам</a>
 <aside class="rail">
   <a class="brand" href="/" aria-label="Редакция, главная"><span class="brand-mark">р.</span><span>Редакция<small id="brand-owner">Личная редакция</small></span></a>
   <nav aria-label="Разделы">
+    <button data-view="picks" class="nav"><span aria-hidden="true">★</span> Подборка</button>
     <button data-view="overview" class="nav"><span aria-hidden="true">◷</span> Сегодня в редакции</button>
-    <button data-view="library" class="nav active"><span aria-hidden="true">▤</span> Библиотека</button>
+    <button data-view="library" class="nav"><span aria-hidden="true">▤</span> Библиотека</button>
     <button data-view="projects" class="nav"><span aria-hidden="true">▧</span> Проекты для публикации</button>
     <button data-view="review" class="nav"><span aria-hidden="true">✓</span> На проверке <b id="review-count">0</b></button>
     <button data-view="research" class="nav"><span aria-hidden="true">⌕</span> Поиск тем</button>
@@ -31,6 +32,7 @@
       <section id="document" class="document"><div class="empty"><span class="empty-symbol">р.</span><h2>Материал начинается<br>с хорошего вопроса.</h2><p>Добавьте готовый текст или соберите источники для нового разбора.</p><button id="empty-new" class="primary">Создать первый материал</button><button id="empty-demo" class="text-button">Посмотреть учебный пример</button></div></section>
       <aside id="evidence-panel" class="evidence-panel" aria-label="Основания материала" hidden></aside>
     </div>
+    <section id="picks-view" class="page-view picks-view" hidden></section>
     <section id="projects-view" class="page-view" hidden></section>
     <section id="research-view" class="page-view" hidden></section>
     <section id="overview-view" class="page-view" hidden></section>

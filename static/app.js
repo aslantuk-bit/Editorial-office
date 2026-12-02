@@ -7,7 +7,7 @@ const sourceTypes={auto:'Автоматическое определение',fe
 const countries={KZ:'Казахстан',KG:'Кыргызстан',UZ:'Узбекистан',World:'Мир',EU:'Евросоюз',Europe:'Европа',US:'США',UK:'Великобритания',CA:'Канада',FR:'Франция'};
 const statuses={draft:'Черновик',blocked:'Нужны основания',ready_for_review:'На финальной проверке',approved:'Одобрен',needs_revision:'На доработке',deferred:'Отложен',rejected:'Отклонён'};
 const languages={ru:{label:'Русский',field:'body'},kk:{label:'Казахский',field:'kk_body'},en:{label:'Английский',field:'en_body'}};
-const state={showArchive:false,view:'library',materials:[],current:null,lang:'ru',dirty:false,panel:false,job:null,config:null,editEpoch:0,selection:0};
+const state={showArchive:false,view:'picks',materials:[],current:null,lang:'ru',dirty:false,panel:false,job:null,config:null,editEpoch:0,selection:0};
 let toastTimer,readerTimer,readerId,dialogEpoch=0,readerRequestEpoch=0;
 function russianMessage(message){
  const text=String(message||'Не удалось выполнить действие');
@@ -468,10 +468,10 @@ async function showView(view,force=false){
   closeHistoryPanel();
   if(state.dirty){state.dirty=false;state.current=null;}window.releaseDirty=false;
   state.view=view;$$('[data-view]').forEach(b=>b.classList.toggle('active',b.dataset.view===view));
-  $('#view-name').textContent={library:'Библиотека',projects:'Проекты для публикации',review:'Проверка материалов',research:'Поиск тем',settings:'Настройки редакции',overview:'Сегодня в редакции',publishing:'Публикации и календарь',operations:'Площадки и расписание'}[view];
+  $('#view-name').textContent={picks:'Подборка',library:'Библиотека',projects:'Проекты для публикации',review:'Проверка материалов',research:'Поиск тем',settings:'Настройки редакции',overview:'Сегодня в редакции',publishing:'Публикации и календарь',operations:'Площадки и расписание'}[view];
   $('#workspace').hidden=!['library','review'].includes(view);$('#research-view').hidden=view!=='research';$('#settings-view').hidden=view!=='settings';
-  for(const name of ['overview','publishing','operations','projects'])$('#'+name+'-view').hidden=view!==name;
-  if(view==='projects')await renderProjects();else if(view==='overview')await renderOverview();else if(view==='publishing')await renderPublishing();else if(view==='operations')await renderOperations();else if(view==='settings')await renderSettings();else if(view==='research')await renderResearch();else{renderList();if(!state.current&&state.materials.length)await selectMaterial(state.materials[0].id);}
+  for(const name of ['overview','publishing','operations','projects','picks'])$('#'+name+'-view').hidden=view!==name;
+  if(view==='picks')await renderPicks();else if(view==='projects')await renderProjects();else if(view==='overview')await renderOverview();else if(view==='publishing')await renderPlan();else if(view==='operations')await renderOperations();else if(view==='settings')await renderSettings();else if(view==='research')await renderResearch();else{renderList();if(!state.current&&state.materials.length)await selectMaterial(state.materials[0].id);}
 }
 async function renderSettings(){
   state.config=await api('/api/config');const c=state.config,profiles=c.providers||[];
@@ -607,7 +607,7 @@ document.addEventListener('click',async e=>{
     else if(b.dataset.editSource!==undefined)sourceDialog(Number(b.dataset.editSource));
     else if(b.dataset.editClaim!==undefined)claimDialog(Number(b.dataset.editClaim));
     else switch(b.id){
-      case 'material-variants':window.releaseMaterial=state.current?.id;await showView('publishing');break;
+      case 'material-variants':window.releaseMaterial=state.current?.id;await showView('publishing');clearTimeout(planState.timer);$('#publishing-view').classList.remove('plan-mode');await renderPublishing();break;
       case 'new-button':case 'empty-new':await newMaterial();break;
       case 'demo-button':case 'empty-demo':await loadDemo();break;
       case 'archive-button':await setArchived(true);break;
@@ -635,5 +635,5 @@ window.addEventListener('resize',sizeTitle);
 window.addEventListener('beforeunload',e=>{capture();if(window.releaseDirty||[...editorRecords.values()].some(r=>otherDirty(r)||(draftDirty(r)&&!r.saver?.confirmed()))){e.preventDefault();e.returnValue='';}});
 $('#today').textContent=new Date().toLocaleDateString('ru-RU',{day:'numeric',month:'long',year:'numeric',timeZone:'Asia/Almaty'});
 function editorReady(){return new Promise(resolve=>{if(window.WordEditor&&window.WordDraft)return resolve();const ready=()=>{if(window.WordEditor&&window.WordDraft){window.removeEventListener('word-editor-ready',ready);window.removeEventListener('word-draft-ready',ready);resolve();}};window.addEventListener('word-editor-ready',ready);window.addEventListener('word-draft-ready',ready);});}
-(async()=>{try{const token=new URLSearchParams(location.hash.slice(1)).get('access');if(token){sessionStorage.setItem('editorial_session',token);window.history.replaceState(null,'',location.pathname);await api('/api/session','POST',{token});}api('/api/config').then(c=>{if(c.author_name)$('#brand-owner').textContent=c.author_name;}).catch(()=>{});await editorReady();await refresh();if(state.materials.length){let active;try{active=sessionStorage.getItem('editorial_active_material');}catch{}await selectMaterial(state.materials.find(m=>m.id===active)?.id||state.materials[0].id);}}catch(e){toast(e.message,true);}})();
+(async()=>{try{const token=new URLSearchParams(location.hash.slice(1)).get('access');if(token){sessionStorage.setItem('editorial_session',token);window.history.replaceState(null,'',location.pathname);await api('/api/session','POST',{token});}api('/api/config').then(c=>{if(c.author_name)$('#brand-owner').textContent=c.author_name;}).catch(()=>{});await editorReady();await refresh();await showView('picks',true);}catch(e){toast(e.message,true);}})();
 

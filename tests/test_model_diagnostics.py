@@ -28,7 +28,7 @@ class ModelDiagnosticsTests(unittest.TestCase):
             time.sleep(.01)
         self.fail('job did not finish')
     def run_daily(self,error,day):
-        with patch('studio.daily.DailyDraft') as service:
+        with patch('studio.morning.MorningPicks') as service:
             service.return_value.run.side_effect=error
             status,job=self.app.dispatch('POST','/api/daily',{})
             self.assertEqual(status,202)

@@ -93,10 +93,20 @@ def request(host,path,token,payload=None,write=False,write_guard=None):
  except Exception:raise outcome('Нет корректного подтверждения от площадки; секреты в журнал не записываются') from None
  finally:conn.close()
 
+def _tg_html(content,footer):
+ # Plain post text, the closing service line in italics.
+ import html
+ body=content[:len(content)-len(footer)]
+ return html.escape(body,quote=False)+'<i>'+html.escape(footer,quote=False)+'</i>'
+
+def _via_page(a):return str(a.get('token','')).startswith('EAA')
+
 class NativeClient:
  def __init__(self,accounts,transport=None,write_guard=None):self.accounts=accounts;self._send=transport or request;self.write_guard=write_guard or nullcontext
  def _call(self,a,method,payload=None,write=False):
   host=_HOSTS[a['platform']]
+  # Instagram linked to a Facebook Page publishes with the Page token through the Facebook Graph host.
+  if a['platform']=='instagram' and _via_page(a):host=_HOSTS['facebook']
   if a['platform']=='telegram':path='/bot'+a['token']+'/'+method
   elif a['platform'] in ('facebook','instagram'):path='/v25.0/'+method
   elif a['platform']=='threads':path='/v1.0/'+method
@@ -133,12 +143,16 @@ class NativeClient:
   if platform=='api':
    from .api_connector import verify
    return verify(a)
-  if platform=='instagram':
+  if platform=='instagram' and _via_page(a):
+   profile=self._call(a,target+'?fields=id,username')
+   if profile.get('id')!=target:raise DeliveryRejected('Instagram не связан с этой страницей Facebook или ключ без прав Instagram')
+  elif platform=='instagram':
    profile=self._call(a,'me?fields=user_id,username,account_type')
    if 'data' in profile:
     if not isinstance(profile['data'],list) or len(profile['data'])!=1:raise DeliveryRejected('Неоднозначный ответ Instagram об аккаунте')
     profile=profile['data'][0]
    if profile.get('user_id')!=target or str(profile.get('account_type','')).upper() not in ('BUSINESS','MEDIA_CREATOR'):raise DeliveryRejected('Нужен токен выбранного профессионального аккаунта Instagram Business/Creator')
+  if platform=='instagram':
    usage=self._call(a,target+'/content_publishing_limit?fields=quota_usage,config').get('data')
    if not isinstance(usage,list) or len(usage)!=1 or type(usage[0].get('quota_usage')) is not int:raise DeliveryRejected('Не подтверждено разрешение Instagram на публикацию')
    cap=usage[0].get('config',{}).get('quota_total')
@@ -160,12 +174,16 @@ class NativeClient:
    if len(elements)<100:break
   raise DeliveryRejected('Не подтверждены права администратора организации LinkedIn; нужны r_organization_admin или rw_organization_admin')
  def integrations(self):return [{'id':a['id'],'name':a['name'],'identifier':a['platform'],'disabled':not a.get('verified')} for a in self.accounts]
- def create_post(self,integration_id,platform,content,media=None,pending=None,text_format='plain'):
+ def create_post(self,integration_id,platform,content,media=None,pending=None,text_format='plain',footer=None):
   a=next((a for a in self.accounts if a['id']==integration_id),None)
   limits={'telegram':4096,'linkedin':3000,'facebook':63206,'instagram':2200,'api':63206,'threads':500,'x':25000,'vk':16384,'youtube':5000,'tiktok':2200}
   if not a or a['platform']!=platform or not a.get('verified'):raise DeliveryRejected('Аккаунт не проверен или относится к другой площадке')
   if text_format not in ('plain','markdown') or (text_format=='markdown' and platform!='telegram'):raise DeliveryRejected('Неизвестный формат версии. Одобрите вариант заново.')
   if not isinstance(content,str) or not content.strip():raise DeliveryRejected('Для отправки нужен текст варианта.')
+  if footer is not None and (not isinstance(footer,str) or not footer.strip() or '\n' in footer or text_format!='plain'):raise DeliveryRejected('Неверная служебная строка поста')
+  footer=footer.strip() if footer else None
+  italic=platform=='telegram' and footer is not None
+  if footer:content=content.rstrip()+'\n\n'+footer
   formatted=platform=='telegram' and text_format=='markdown'
   if (telegram_visible_length(content) if formatted else len(content))>limits[platform] or (formatted and not markdown_to_plain(content).strip()):raise DeliveryRejected('Текст не помещается в лимит площадки. Сократите вариант и одобрите заново.')
   try:content.encode('utf-8')
@@ -183,9 +201,19 @@ class NativeClient:
     except (ValueError,KeyError,TypeError):pass
    raise
   if verified['target']!=a['target']:raise DeliveryRejected('Адрес канала изменился. Повторно проверьте подключение.')
+  photo=media.get('url') if platform in ('telegram','facebook') and isinstance(media,dict) and media.get('kind')=='image' and isinstance(media.get('url'),str) and media['url'].startswith('https://') else None
+  if platform=='telegram' and photo:
+   # A caption holds 1024 characters; a longer post goes as the cover followed by the text.
+   caption=None if formatted or len(content)>1024 else content
+   try:
+    shot=self._call(a,'sendPhoto',{'chat_id':a['target'],'photo':photo,**({'caption':_tg_html(content,footer),'parse_mode':'HTML'} if caption and italic else {'caption':caption} if caption else {})},True)
+    sent=shot.get('result',{}) if isinstance(shot,dict) and shot.get('ok') is not False else {}
+    if type(sent.get('message_id')) is not int or str(sent.get('chat',{}).get('id'))!=a['target']:raise DeliveryUnknown('Не подтверждена обложка в канале')
+   except DeliveryRejected:caption=None;sent=None   # the cover did not go: the text still goes alone
+   if caption and sent:return {'post_id':str(sent['message_id']),'integration_id':integration_id,'platform':platform}
   if platform=='telegram':
-   payload={'chat_id':a['target'],'text':markdown_to_telegram_html(content) if formatted else content,'link_preview_options':{'is_disabled':True}}
-   if formatted:payload['parse_mode']='HTML'
+   payload={'chat_id':a['target'],'text':markdown_to_telegram_html(content) if formatted else _tg_html(content,footer) if italic else content,'link_preview_options':{'is_disabled':True}}
+   if formatted or italic:payload['parse_mode']='HTML'
    result=self._call(a,'sendMessage',payload,True)
    if _telegram_entity_error(result):raise DeliveryRejected(TELEGRAM_FORMAT_ERROR)
    if isinstance(result,dict) and result.get('ok') is False:raise DeliveryRejected('Площадка отклонила запрос. Проверьте разрешения и токен.')
@@ -207,6 +235,9 @@ class NativeClient:
   elif platform=='instagram':
    post_id=self._instagram_post(a,content,media,pending)
    if isinstance(post_id,dict):return {**post_id,'integration_id':integration_id,'platform':platform}
+  elif platform=='facebook' and photo:
+   post_id=self._call(a,a['target']+'/photos',{'url':photo,'message':content,'published':True},True).get('post_id')
+   if not isinstance(post_id,str) or not re.fullmatch(re.escape(a['target'])+r'_[0-9]+',post_id):raise DeliveryUnknown('Не подтверждена запись выбранной страницы')
   elif platform=='facebook':
    post_id=self._call(a,a['target']+'/feed',{'message':content},True).get('id')
    if not isinstance(post_id,str) or not re.fullmatch(re.escape(a['target'])+r'_[0-9]+',post_id):raise DeliveryUnknown('Не подтверждена запись выбранной страницы')
