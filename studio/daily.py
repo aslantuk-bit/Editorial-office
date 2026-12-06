@@ -42,7 +42,7 @@ def canonical_url(url):
 
 def relevance(item):
     title=item.get('title','').casefold()
-    words=('прав','договор','данн','суд','цифр','заң','құқық','privacy','data','rights','court','contract','law','platform','ai','software','license','regulat','налог','работ','подписк','предприним','еңбек','салық','дерек','жасанды')
+    words=('прав','договор','суд','цифр','заң','құқық','rights','court','contract','law','platform','ai','software','license','regulat','налог','работ','подписк','предприним','еңбек','салық','жасанды','закупк','конкурен','ответственн','госуд')
     return sum(word in title for word in words)+(1 if (urlsplit(item.get('url','')).hostname or '').endswith('.kz') else 0)
 
 def shortlist(candidates):

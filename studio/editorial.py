@@ -32,6 +32,14 @@ def balance(store,days=30):
    material=store.get(mid)
    published[material['category']]+=1
   except KeyError:pass
+ # Посты утренней подборки уходят на площадки напрямую: отметка в pick.published_at.
+ for m in store.list():
+  stamp=(m.get('pick') or {}).get('published_at')
+  if not stamp or m['id'] in seen or m.get('archived_at'):continue
+  try:when=datetime.fromisoformat(stamp)
+  except (ValueError,TypeError):continue
+  if when<cutoff:continue
+  seen.add(m['id']);published[m['category']]+=1
  return {'days':days,'prepared':{k:prepared[k] for k in CATEGORIES},'approved':{k:approved[k] for k in CATEGORIES},'published':{k:published[k] for k in CATEGORIES}}
 def dashboard(store):
  materials=[m for m in store.list() if not m.get('archived_at')];counts=Counter(m['status'] for m in materials)

@@ -12,6 +12,12 @@ from urllib.request import build_opener,ProxyHandler,HTTPRedirectHandler
 
 MODEL_IDS={'mtplx-flash-next-optimized-speed':'official','mtplx-flash-next-uncensored-optimized-speed':'uncensored'}
 LAUNCHER=Path.home()/'.local/bin/flash-server'
+# oMLX с Qwen4-35B-A3B (с 06.12.2026 основная локальная модель вместо Flash-Next): порт 8004, omlx-server.
+OMLX_MODELS={'Qwen4-35B-A3B-oQ8e-mtp','Qwen4-35B-A3B-Uncensored-oQ8e-mtp'}
+OMLX_LAUNCHER=Path.home()/'.local/bin/omlx-server'
+RUNTIMES={'flash_next':{'port':8002,'models':set(MODEL_IDS),'launcher':LAUNCHER,'title':'Flash-Next'},
+          'omlx':{'port':8004,'models':OMLX_MODELS,'launcher':OMLX_LAUNCHER,'title':'oMLX (Qwen4)'}}
+def launcher_for(runtime):return LAUNCHER if runtime=='flash_next' else OMLX_LAUNCHER
 READY='__EDITORIAL_MODEL_READY__'
 
 class NoRedirect(HTTPRedirectHandler):
@@ -29,14 +35,45 @@ def verify_served_identity(cfg):
     except Exception as e:
         raise ValueError('Точный идентификатор запущенной Qwen не подтверждён. Исходные тексты не отправлялись.') from e
 
+def already_serving(cfg):
+    """Фоновая работа (перевод заголовков, отбор тем) берёт Flash-Next, только если его уже держит другая
+    работа: ради неё 83 ГБ не загружаются (решение пользователя 02.12.2026). Не локальная модель — можно."""
+    runtime=cfg.get('local_runtime')
+    if runtime not in RUNTIMES:return True
+    if runtime=='omlx':return omlx_loaded(cfg)
+    try:verify_served_identity(cfg)
+    except ValueError:return False
+    return True
+
+def omlx_loaded(cfg):
+    """oMLX перечисляет в /v1/models и незагруженные модели: смотрим, загружена ли нужная."""
+    try:
+        opener=build_opener(ProxyHandler({}),NoRedirect())
+        with opener.open(cfg['base_url'].rstrip('/')+'/models/status',timeout=8) as response:
+            raw=response.read(1_000_001)
+        models=json.loads(raw).get('models',[])
+        return any(isinstance(m,dict) and m.get('id')==cfg.get('model') and m.get('loaded') for m in models)
+    except Exception:
+        return False
+
 def validate_runtime(cfg):
     runtime=cfg.get('local_runtime','')
     if not runtime:return
     p=urlsplit(cfg.get('base_url',''))
-    if runtime!='flash_next' or p.scheme!='http' or p.hostname!='127.0.0.1' or p.port!=8002 or p.path.rstrip('/')!='/v1' or cfg.get('model') not in MODEL_IDS or cfg.get('allow_external'):
-        raise ValueError('Штатный запуск Flash-Next разрешён только для его локального API 127.0.0.1:8002/v1 и известной модели')
+    spec=RUNTIMES.get(runtime)
+    if not spec or p.scheme!='http' or p.hostname!='127.0.0.1' or p.port!=spec['port'] or p.path.rstrip('/')!='/v1' or cfg.get('model') not in spec['models'] or cfg.get('allow_external'):
+        raise ValueError('Штатный запуск локальной модели разрешён только для Flash-Next (127.0.0.1:8002/v1) или oMLX (127.0.0.1:8004/v1) и известной модели')
 
 def check_dependencies(cfg):
+    if cfg.get('local_runtime')=='omlx':
+        folder=Path.home()/'omlx-models'/cfg['model']
+        index=folder/'model.safetensors.index.json'
+        if not (folder/'config.json').is_file() or not index.is_file():raise ValueError('Локальные веса модели oMLX не найдены. Автоматическая загрузка отключена.')
+        names=set(json.loads(index.read_text()).get('weight_map',{}).values())
+        if not names or not all(isinstance(n,str) and Path(n).name==n and (folder/n).is_file() and (folder/n).stat().st_size>0 for n in names):
+            raise ValueError('Полнота локальных весов не подтверждена. Новые файлы не скачиваются.')
+        if not (Path.home()/'omlx/.venv/bin/omlx').is_file():raise ValueError('Установленный oMLX не найден. Новые пакеты не устанавливаются.')
+        return
     repo='NeosQ--Qwen3.8-Flash-Next-Uncensored-MTPLX-Optimized-Speed' if MODEL_IDS[cfg['model']]=='uncensored' else 'Youssofal--Qwen3.8-Flash-Next-MTPLX-Optimized-Speed'
     folder=Path.home()/'.mtplx/models'/repo
     index=folder/'model.safetensors.index.json'
@@ -57,11 +94,13 @@ class ModelLease:
         validate_runtime(cfg);self.cfg=cfg;self.proc=None;self.progress=progress
     def __enter__(self):
         if not self.cfg.get('local_runtime'):return self
-        if not LAUNCHER.is_file():raise ValueError('Штатный flash-server не найден')
+        runtime=self.cfg['local_runtime'];launcher=launcher_for(runtime)
+        if not launcher.is_file():raise ValueError('Штатный '+launcher.name+' не найден')
         check_dependencies(self.cfg)
         if self.progress:self.progress('model_starting','Штатный запуск локальной Qwen с защитой памяти')
-        env={**os.environ,'FLASH_VARIANT':MODEL_IDS[self.cfg['model']]}
-        command=[str(LAUNCHER),'run',sys.executable,'-u','-c',"import sys; print('"+READY+"', flush=True); sys.stdin.read()"]
+        env={**os.environ}
+        if runtime=='flash_next':env['FLASH_VARIANT']=MODEL_IDS[self.cfg['model']]
+        command=[str(launcher),'run',sys.executable,'-u','-c',"import sys; print('"+READY+"', flush=True); sys.stdin.read()"]
         self.proc=subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,bufsize=1,env=env)
         lines=queue.Queue()
         def drain():
@@ -80,7 +119,7 @@ class ModelLease:
                 if line==READY:
                     verify_served_identity(self.cfg)
                     return self
-                if line is None:raise ValueError('Штатный запуск Qwen отменён: проверьте доступную память, занятость моделей и журнал flash-server. Ограничения не обходились.')
+                if line is None:raise ValueError('Штатный запуск Qwen отменён: проверьте доступную память, занятость моделей и журнал flash-server или omlx-server. Ограничения не обходились.')
         except BaseException:
             self.__exit__(None,None,None);raise
     def __exit__(self,*args):

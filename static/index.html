@@ -7,13 +7,9 @@
   <a class="brand" href="/" aria-label="Редакция, главная"><span class="brand-mark">р.</span><span>Редакция<small id="brand-owner">Личная редакция</small></span></a>
   <nav aria-label="Разделы">
     <button data-view="picks" class="nav"><span aria-hidden="true">★</span> Подборка</button>
-    <button data-view="overview" class="nav"><span aria-hidden="true">◷</span> Сегодня в редакции</button>
-    <button data-view="library" class="nav"><span aria-hidden="true">▤</span> Библиотека</button>
-    <button data-view="projects" class="nav"><span aria-hidden="true">▧</span> Проекты для публикации</button>
-    <button data-view="review" class="nav"><span aria-hidden="true">✓</span> На проверке <b id="review-count">0</b></button>
-    <button data-view="research" class="nav"><span aria-hidden="true">⌕</span> Поиск тем</button>
+    <button data-view="projects" class="nav"><span aria-hidden="true">▧</span> Проекты</button>
+    <button data-view="library" class="nav"><span aria-hidden="true">▤</span> Библиотека <b id="review-count" hidden>0</b></button>
     <button data-view="publishing" class="nav"><span aria-hidden="true">↗</span> Публикации</button>
-    <button data-view="operations" class="nav"><span aria-hidden="true">⇄</span> Площадки</button>
     <button data-view="settings" class="nav"><span aria-hidden="true">⚙</span> Настройки</button>
   </nav>
   <div class="rail-bottom"><span class="connection-dot"></span> Личная редакция<small>Право, жизнь и технологии</small><button id="demo-button" class="text-button">Открыть учебный пример</button></div>
@@ -23,7 +19,7 @@
   <main id="main">
     <div id="workspace" class="workspace">
       <section class="queue" aria-label="Материалы">
-        <div class="queue-heading"><h1 id="queue-title">Все материалы</h1><span id="material-count">0</span><button id="archive-toggle" class="text-button" type="button" hidden>Архив (0)</button></div>
+        <div class="queue-heading"><h1 id="queue-title">Все материалы</h1><span id="material-count">0</span></div><div id="library-tabs" class="queue-tabs" role="tablist" aria-label="Разделы библиотеки"></div>
         <input id="search" class="search" type="search" placeholder="Найти в библиотеке" aria-label="Поиск материалов">
         <select id="category-filter" aria-label="Направление"><option value="">Все направления</option><option value="life">Право и жизнь</option><option value="technology">Право и технологии</option><option value="workflow">Инструменты практики</option><option value="institutions">Институты и гарантии</option></select>
         <div id="material-list" class="material-list"></div>
@@ -32,11 +28,13 @@
       <section id="document" class="document"><div class="empty"><span class="empty-symbol">р.</span><h2>Материал начинается<br>с хорошего вопроса.</h2><p>Добавьте готовый текст или соберите источники для нового разбора.</p><button id="empty-new" class="primary">Создать первый материал</button><button id="empty-demo" class="text-button">Посмотреть учебный пример</button></div></section>
       <aside id="evidence-panel" class="evidence-panel" aria-label="Основания материала" hidden></aside>
     </div>
+    <nav id="settings-tabs" class="settings-tabs" aria-label="Разделы настроек" hidden><button data-tab-view="operations">Расписание и площадки</button><button data-tab-view="settings">Модели</button><button data-tab-view="research">Источники и темы</button><button data-tab-view="policy">Указания к текстам</button></nav>
     <section id="picks-view" class="page-view picks-view" hidden></section>
     <section id="projects-view" class="page-view" hidden></section>
     <section id="research-view" class="page-view" hidden></section>
     <section id="overview-view" class="page-view" hidden></section>
     <section id="publishing-view" class="page-view" hidden></section>
+    <section id="publishing-balance" class="page-view" hidden></section>
     <section id="operations-view" class="page-view" hidden></section>
     <section id="settings-view" class="page-view" hidden></section>
   </main>

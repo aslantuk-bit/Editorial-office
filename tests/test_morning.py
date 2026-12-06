@@ -196,7 +196,10 @@ class PicksAPITests(unittest.TestCase):
         from studio.projects import rejected_urls
         self.assertIn(c['origin_url'], rejected_urls(self.store))
         view = self.app.dispatch('GET', '/api/picks', {})[1]
-        self.assertEqual([m['id'] for m in view['waiting']], [b['id']]);self.assertEqual([m['id'] for m in view['chosen']], [a['id']])
+        self.assertEqual([m['id'] for m in view['waiting']], [b['id']])
+        # опубликованный пост уходит из «Подборки» (06.12.2026): он в «Библиотеке» → «Опубликованные»
+        if self.store.get(a['id'])['pick'].get('published_at'):self.assertEqual(view['chosen'], [])
+        else:self.assertEqual([m['id'] for m in view['chosen']], [a['id']])
         # a second manual run the same day gets its own record and the one topic left
         status, job = self.app.dispatch('POST', '/api/picks', {});self.app.executor.submit(lambda: None).result()
         self.assertIn('+', job['day']);self.assertEqual(len(self.app.dispatch('GET', '/api/picks', {})[1]['waiting']), 2)

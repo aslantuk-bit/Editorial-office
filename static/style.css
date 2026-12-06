@@ -165,3 +165,11 @@ body.plan-dragging .plan-slot:not(.past):not(.filled){border-color:#7b61ff;backg
 .pick-plan{display:inline-block;margin:0 0 8px;font-size:12px;font-weight:650;color:#4c3fd1;background:#e5e9ff;border-radius:8px;padding:3px 9px}
 .pick-langs-toggle{font-size:12px;border-radius:16px;padding:7px 11px;background:#f1f4f7}.pick-langs-toggle.two{background:#e3f6f4;border-color:#9fd6d2;color:#087e83}
 .plan-langs-default{font-size:12.5px}
+
+.queue-tabs{display:flex;gap:4px 12px;flex-wrap:wrap;margin:-12px 0 12px}.queue-tabs .text-button{margin:0;padding:4px 0}
+.settings-tabs{display:flex;gap:6px;flex-wrap:wrap;max-width:1100px;margin:28px auto -20px;padding:0 45px}.settings-tabs button{font-size:13px;padding:8px 14px;border-radius:20px;background:white}.settings-tabs button.active{background:var(--accent);border-color:var(--accent);color:white}
+.queue-tabs .text-button.active{color:var(--ink);font-weight:650;text-decoration:underline;text-underline-offset:5px}
+#operations-view.only-policy .page-heading,#operations-view.only-policy #schedule-form,#operations-view.only-policy .operations-columns>section:last-child{display:none}
+#operations-view.no-policy #policy-form,#operations-view #back-model-settings{display:none}
+#publishing-balance{padding-top:0}#publishing-balance h2{font-size:18px}
+#research-view #research-settings{display:none}

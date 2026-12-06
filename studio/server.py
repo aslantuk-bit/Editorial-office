@@ -24,7 +24,8 @@ from . import decisions
 from .library_research import LibraryResearch
 from .providers import Profiles
 from .local_identity import local_identity
-from .local_runtime import ModelLease
+from .local_runtime import ModelLease,already_serving
+WAIT_FOR_MODEL='Ждём, когда локальная модель будет загружена другой работой: ради фоновых задач она не запускается'
 from contextlib import ExitStack
 from contextlib import contextmanager
 from datetime import datetime,timezone
@@ -170,7 +171,7 @@ class Application:
     @contextmanager
     def model_lease(self,provider,reviewer,progress=None,searcher=None):
         configs=[m.config for m in (provider,reviewer,searcher) if m is not None and m.config.get('local_runtime')]
-        if len({cfg['model'] for cfg in configs})>1:raise ValueError('Выберите один вариант локальной Flash-Next или облачную проверку')
+        if len({cfg['model'] for cfg in configs})>1:raise ValueError('Выберите одну локальную модель или облачную проверку')
         with ExitStack() as leases:
             if configs:leases.enter_context(ModelLease(configs[0],progress=progress))
             yield
@@ -221,7 +222,12 @@ class Application:
         today=datetime.now(ZoneInfo('Asia/Almaty')).date().isoformat()
         materials=[m for m in self.store.list() if m.get('pick') and not m.get('archived_at')]
         waiting=sorted([m for m in materials if m['status']!='approved'],key=lambda m:m['created_at'],reverse=True)
-        chosen=sorted([m for m in materials if m['status']=='approved'],key=lambda m:m['pick'].get('published_at',''),reverse=True)[:6]
+        def still_here(m):
+            # Опубликованный пост уходит из «Подборки» (он в «Библиотеке» → «Опубликованные» и в календаре);
+            # остаётся, пока отправка идёт или на какой-то площадке не удалась.
+            p=m['pick'];ds=(p.get('deliveries') or {}).values()
+            return not p.get('published_at') or (self.store.active_job(m['id']) or {}).get('task')=='deliver_pick' or any(d.get('status') in ('failed','unknown') for d in ds)
+        chosen=sorted([m for m in materials if m['status']=='approved' and still_here(m)],key=lambda m:m['pick'].get('published_at',''),reverse=True)[:6]
         with self.store.connect() as con:
             runs=[json.loads(r[0]) for r in con.execute("SELECT data FROM daily_runs WHERE day=? OR day LIKE ?",(today,today+'+%'))]
         runs.sort(key=lambda r:r.get('created_at',''))
@@ -443,6 +449,12 @@ class Application:
                 raise ValueError('Подключение для отбора тем изменилось. Выберите его заново в «Моделях и настройках».')
             cfg,key=self.profiles.snapshot(pid)
             return model_client(cfg,key_loader=lambda key=key:key)
+    def background_model_ready(self,model,key):
+        """Фоновой задаче можно идти, если модель облачная или локальная (Flash-Next, oMLX) уже загружена."""
+        if model is None or already_serving(getattr(model,'config',{}) or {}):return True
+        if self.store.setting(key,{}).get('message')!=WAIT_FOR_MODEL:
+            self.store.set_setting(key,{'running':False,'message':WAIT_FOR_MODEL})
+        return False
     def start_screening(self):
         with self.screen_lock:
             if self.screen_future and not self.screen_future.done():return
@@ -456,6 +468,7 @@ class Application:
             except ValueError as e:
                 self.store.set_setting('screen_worker',{'running':False,'error':str(e)})
                 return
+            if not self.background_model_ready(model,'screen_worker'):return
             def work():
                 from datetime import timedelta
                 self.store.set_setting('screen_worker',{'running':True,'message':'Отбираем темы по вашему профилю','started_at':now()})
@@ -484,6 +497,7 @@ class Application:
             except ValueError:
                 self.store.set_setting('translation_worker',{'running':False,'error':'Для русского перевода заголовков подключите локальную модель в настройках'})
                 return
+            if not self.background_model_ready(model,'translation_worker'):return
             def work():
                 self.store.set_setting('translation_worker',{'running':True,'message':'Переводим названия на русский','started_at':now()})
                 try:

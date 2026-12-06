@@ -38,7 +38,7 @@ class Model:
     def complete(self,messages,schema=None):
         request_data={"model":self.config["model"],"messages":messages,
                       "temperature":0.2,"max_tokens":self.config.get('max_tokens',8192),"stream":False}
-        if self.config.get('local_runtime')=='flash_next':
+        if self.config.get('local_runtime') in ('flash_next','omlx'):
             # This editorial extraction request must leave its budget for the
             # three language versions. Other agents keep their own settings.
             request_data['chat_template_kwargs']={'enable_thinking':False}

@@ -13,6 +13,9 @@ def validate_schedule(data):
  if not isinstance(days,list) or not days or any(type(d) is not int or not 0<=d<=6 for d in days) or len(days)!=len(set(days)):raise ValueError('Выберите дни недели')
  if not isinstance(consent,dict) or any(not isinstance(k,str) or not isinstance(v,str) or len(v)>128 for k,v in consent.items()):raise ValueError('Неверное разрешение облачной обработки')
  return value
+# Сбор новых материалов — раз в 6 часов (решение пользователя 02.12.2026; было каждые 30 минут).
+RESEARCH_EVERY_S=6*3600
+
 class Scheduler:
  def __init__(self,app):
   self.app=app;self.store=app.store;self.stop_event=threading.Event();self.thread=None
@@ -93,7 +96,7 @@ class Scheduler:
     self.retry()
     if hasattr(self.app,'start_research'):
      worker=self.store.setting('research_worker',{});last=worker.get('finished_at')
-     due=not last or (datetime.now(timezone.utc)-datetime.fromisoformat(last)).total_seconds()>=1800
+     due=not last or (datetime.now(timezone.utc)-datetime.fromisoformat(last)).total_seconds()>=RESEARCH_EVERY_S
      if due and not worker.get('running'):self.app.start_research()
     if hasattr(self.app,'start_translations'):self.app.start_translations()
     if hasattr(self.app,'start_screening'):self.app.start_screening()

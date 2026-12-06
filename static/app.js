@@ -7,7 +7,7 @@ const sourceTypes={auto:'Автоматическое определение',fe
 const countries={KZ:'Казахстан',KG:'Кыргызстан',UZ:'Узбекистан',World:'Мир',EU:'Евросоюз',Europe:'Европа',US:'США',UK:'Великобритания',CA:'Канада',FR:'Франция'};
 const statuses={draft:'Черновик',blocked:'Нужны основания',ready_for_review:'На финальной проверке',approved:'Одобрен',needs_revision:'На доработке',deferred:'Отложен',rejected:'Отклонён'};
 const languages={ru:{label:'Русский',field:'body'},kk:{label:'Казахский',field:'kk_body'},en:{label:'Английский',field:'en_body'}};
-const state={showArchive:false,view:'picks',materials:[],current:null,lang:'ru',dirty:false,panel:false,job:null,config:null,editEpoch:0,selection:0};
+const state={showArchive:false,libTab:'work',view:'picks',materials:[],current:null,lang:'ru',dirty:false,panel:false,job:null,config:null,editEpoch:0,selection:0};
 let toastTimer,readerTimer,readerId,dialogEpoch=0,readerRequestEpoch=0;
 function russianMessage(message){
  const text=String(message||'Не удалось выполнить действие');
@@ -30,7 +30,7 @@ async function api(path,method='GET',body){
   return data;
 }
 const stamp=s=>{const d=new Date(s);return Number.isNaN(+d)?'Дата не установлена':d.toLocaleDateString('ru-RU',{day:'numeric',month:'short',timeZone:'Asia/Almaty'});};
-const badge=m=>'<span class="status '+esc(m.status)+'">'+esc(statuses[m.status]||'Неизвестное состояние')+'</span>';
+const badge=m=>m.pick&&m.pick.published_at&&m.status==='approved'?'<span class="status approved">Опубликован</span>':'<span class="status '+esc(m.status)+'">'+esc(statuses[m.status]||'Неизвестное состояние')+'</span>';
 const safeLink=url=>{try{const u=new URL(url);return ['http:','https:'].includes(u.protocol)?u.href:'#';}catch{return '#';}};
 function modal(title,content,submit,label='Сохранить'){
   ++dialogEpoch;clearTimeout(readerTimer);readerId=null;$('#modal').classList.remove('reader-dialog');
@@ -40,18 +40,23 @@ function modal(title,content,submit,label='Сохранить'){
   $('#modal').showModal();
 }
 function canLeave(){capture();const r=currentRecord();return !(window.releaseDirty||(r&&(otherDirty(r)||(draftDirty(r)&&!r.saver?.confirmed()))))||confirm('Есть несохранённые правки. Перейти без сохранения?');}
+async function openFirstVisible(){const vis=state.visible||[];if(state.dirty||!vis.length||vis.some(m=>m.id===state.current?.id))return;await selectMaterial(vis[0].id);}
 async function refresh(){state.materials=await api('/api/materials');renderList();}
 function materialTitle(m){const saved=state.materials.find(x=>x.id===m.id&&x.title===m.title),view=m.title_original===m.title?m:saved||m;return (view.title_original===m.title?view.title_ru:'')||(view.translation_status==='pending'||view.translation_status==='failed'?'Перевод названия готовится':m.title);}
+const libTabs=[['work','В работе'],['review','На проверке'],['published','Опубликованные'],['archive','Архив']];
+const isPublished=m=>Boolean(m.pick&&m.pick.published_at);
+const inLibTab=(m,tab)=>tab==='archive'?Boolean(m.archived_at):!m.archived_at&&(tab==='published'?isPublished(m):tab==='review'?['ready_for_review','blocked','needs_revision'].includes(m.status):!isPublished(m));
 function renderList(){
   const q=$('#search').value.toLocaleLowerCase(),cat=$('#category-filter').value;
-  const archivedCount=state.materials.filter(m=>m.archived_at).length;
-  if(!archivedCount)state.showArchive=false;
-  const toggle=$('#archive-toggle');if(toggle){toggle.hidden=!archivedCount;toggle.textContent=state.showArchive?'Библиотека':'Архив ('+archivedCount+')';}
-  const all=state.materials.filter(m=>Boolean(m.archived_at)===state.showArchive&&(state.view!=='review'||['ready_for_review','blocked','needs_revision'].includes(m.status))&&(!cat||m.category===cat)&&(!q||(m.title+' '+(m.title_ru||'')+' '+m.body).toLocaleLowerCase().includes(q)));
-  $('#material-count').textContent=all.length;
-  $('#review-count').textContent=state.materials.filter(m=>m.status==='ready_for_review'&&!m.archived_at).length;
-  $('#queue-title').textContent=state.showArchive?'Архив':state.view==='review'?'Очередь проверки':'Все материалы';
-  $('#material-list').innerHTML=all.length?all.map(m=>'<button class="material-item '+(state.current?.id===m.id?'selected':'')+'" data-open="'+esc(m.id)+'"><span class="category-label">'+esc(categories[m.category])+'</span><h3>'+esc(materialTitle(m))+'</h3>'+badge(m)+'<small> &nbsp;'+stamp(m.updated_at)+'</small></button>').join(''):'<p class="field-help">Здесь появятся ваши материалы.</p>';
+  const tab=state.libTab||'work';state.showArchive=tab==='archive';
+  const counts=Object.fromEntries(libTabs.map(([k])=>[k,state.materials.filter(m=>inLibTab(m,k)).length]));
+  $('#library-tabs').innerHTML=libTabs.filter(([k])=>k==='work'||counts[k]||k===tab).map(([k,n])=>'<button type="button" role="tab" class="text-button'+(k===tab?' active':'')+'" aria-selected="'+(k===tab)+'" data-lib-tab="'+k+'">'+n+(k==='work'?'':' ('+counts[k]+')')+'</button>').join('');
+  const all=state.materials.filter(m=>inLibTab(m,tab)&&(!cat||m.category===cat)&&(!q||(m.title+' '+(m.title_ru||'')+' '+m.body).toLocaleLowerCase().includes(q)));
+  state.visible=all;$('#material-count').textContent=all.length;
+  const rc=$('#review-count');if(rc){rc.textContent=counts.review;rc.hidden=!counts.review;}
+  $('#queue-title').textContent=Object.fromEntries(libTabs)[tab]==='В работе'?'Все материалы':Object.fromEntries(libTabs)[tab];
+  $('#material-list').innerHTML=all.length?all.map(m=>'<button class="material-item '+(state.current?.id===m.id?'selected':'')+'" data-open="'+esc(m.id)+'"><span class="category-label">'+esc(categories[m.category])+'</span><h3>'+esc(materialTitle(m))+'</h3>'+badge(m)+'<small> &nbsp;'+stamp(m.updated_at)+'</small></button>').join(''):'<p class="field-help">'+(tab==='review'?'Нет материалов, ждущих проверки.':'Здесь появятся ваши материалы.')+'</p>';
+  $$('[data-lib-tab]').forEach(b=>b.onclick=async()=>{state.libTab=b.dataset.libTab;renderList();await openFirstVisible();});
 }
 const editorRecords=new Map();
 const draftFields=['title','angle','category','body','kk_body','en_body','review_base'];
@@ -463,15 +468,30 @@ async function loadDemo(){
   if(!canLeave())return;const m=await api('/api/demo','POST',{});recordFor(m).loaded=true;
   state.current=m;state.dirty=false;state.panel=true;state.lang='ru';await showView('library',true);renderDocument();await refresh();toast('Открыт вымышленный учебный материал');
 }
+const settingsViews=['operations','settings','research','policy'];
 async function showView(view,force=false){
   if(!force&&!canLeave())return;
   closeHistoryPanel();
   if(state.dirty){state.dirty=false;state.current=null;}window.releaseDirty=false;
-  state.view=view;$$('[data-view]').forEach(b=>b.classList.toggle('active',b.dataset.view===view));
-  $('#view-name').textContent={picks:'Подборка',library:'Библиотека',projects:'Проекты для публикации',review:'Проверка материалов',research:'Поиск тем',settings:'Настройки редакции',overview:'Сегодня в редакции',publishing:'Публикации и календарь',operations:'Площадки и расписание'}[view];
-  $('#workspace').hidden=!['library','review'].includes(view);$('#research-view').hidden=view!=='research';$('#settings-view').hidden=view!=='settings';
-  for(const name of ['overview','publishing','operations','projects','picks'])$('#'+name+'-view').hidden=view!==name;
-  if(view==='picks')await renderPicks();else if(view==='projects')await renderProjects();else if(view==='overview')await renderOverview();else if(view==='publishing')await renderPlan();else if(view==='operations')await renderOperations();else if(view==='settings')await renderSettings();else if(view==='research')await renderResearch();else{renderList();if(!state.current&&state.materials.length)await selectMaterial(state.materials[0].id);}
+  // Меню из 5 разделов (06.12.2026): «Сегодня» вошло в «Публикации», «На проверке» — вкладка библиотеки,
+  // «Площадки», «Поиск тем» и указания к текстам — вкладки «Настроек».
+  if(view==='overview')view='publishing';
+  if(view==='review'){view='library';state.libTab='review';}
+  const tab=settingsViews.includes(view)?view:null;
+  if(view==='policy')view='operations';
+  state.view=view;const navView=tab?'settings':view;
+  $$('[data-view]').forEach(b=>b.classList.toggle('active',b.dataset.view===navView));
+  $('#view-name').textContent={picks:'Подборка',library:'Библиотека',projects:'Проекты',publishing:'Публикации',settings:'Настройки',operations:'Настройки',research:'Настройки'}[view];
+  $('#settings-tabs').hidden=!tab;$$('[data-tab-view]').forEach(b=>b.classList.toggle('active',b.dataset.tabView===tab));
+  $('#operations-view').classList.toggle('only-policy',tab==='policy');$('#operations-view').classList.toggle('no-policy',tab==='operations');
+  $('#workspace').hidden=view!=='library';$('#research-view').hidden=view!=='research';$('#settings-view').hidden=view!=='settings';
+  for(const name of ['overview','operations','projects','picks'])$('#'+name+'-view').hidden=view!==name;
+  $('#publishing-view').hidden=$('#publishing-balance').hidden=view!=='publishing';
+  if(view==='picks')await renderPicks();else if(view==='projects')await renderProjects();else if(view==='publishing'){await renderPlan();await renderPublishingBalance();}else if(view==='operations')await renderOperations();else if(view==='settings')await renderSettings();else if(view==='research')await renderResearch();else{renderList();const first=(state.visible||[])[0];if(state.current&&!(state.visible||[]).some(m=>m.id===state.current.id)&&!state.dirty)state.current=null;if(!state.current&&first)await selectMaterial(first.id);}
+}
+async function renderPublishingBalance(){
+  const d=await api('/api/dashboard');if(state.view!=='publishing')return;
+  $('#publishing-balance').innerHTML='<h2>Баланс за '+d.balance.days+' дней</h2><table class="balance-table"><thead><tr><th>Направление</th><th>Подготовлено</th><th>Одобрено</th><th>Опубликовано</th></tr></thead><tbody>'+Object.entries(categories).map(([k,n])=>'<tr><td>'+esc(n)+'</td><td>'+d.balance.prepared[k]+'</td><td>'+d.balance.approved[k]+'</td><td>'+d.balance.published[k]+'</td></tr>').join('')+'</tbody></table>';
 }
 async function renderSettings(){
   state.config=await api('/api/config');const c=state.config,profiles=c.providers||[];
@@ -487,13 +507,13 @@ async function renderSettings(){
 function providerDialog(profile=null){
   const p=profile||{name:'',kind:'cloud',base_url:'',model:'',key_present:false,web_search:'responses'};
   modal(profile?'Подключение модели':'Добавить модель','<label for="provider-name">Название</label><input id="provider-name" name="name" required value="'+esc(p.name)+'" placeholder="Как назвать подключение"><label for="provider-kind">Где работает модель</label><select id="provider-kind" name="kind"><option value="local">Локально на этом компьютере</option><option value="cloud">Облачный API</option></select><label for="provider-url">Базовый адрес API</label><input id="provider-url" name="base_url" type="url" value="'+esc(p.base_url)+'" placeholder="https://…/v1"><p class="field-help">Поддерживаются обычный API диалоговых моделей, Responses API и родной Claude API. Для облачного подключения обязателен HTTPS.</p><label for="provider-model">Идентификатор модели</label><input id="provider-model" name="model" value="'+esc(p.model)+'" placeholder="Имя, которое принимает сервер"><label for="provider-key">API-ключ</label><input id="provider-key" name="api_key" type="password" autocomplete="new-password" spellcheck="false" placeholder="'+(p.key_present?'Ключ сохранён. Пустое поле оставит его прежним.':'Можно добавить позже')+'"><p class="field-help">Ключ передаётся в связку ключей macOS и не включается в материал. macOS может запросить разрешение на доступ.</p>'+(p.key_present?'<button type="button" id="remove-provider-key" class="text-button danger">Удалить сохранённый ключ</button>':''),async f=>{
-    const payload={...Object.fromEntries(f),local_runtime:f.has('local_runtime')?'flash_next':''};if(profile)payload.id=p.id;
+    const payload={...Object.fromEntries(f),local_runtime:f.has('local_runtime')?((()=>{try{return new URL(f.get('base_url')).port==='8004'?'omlx':'flash_next';}catch{return 'flash_next';}})()):''};if(profile)payload.id=p.id;
     const draft=new FormData($('#settings-form'));await api('/api/providers','POST',payload);$('#provider-key').value='';await renderSettings();restoreSettingsDraft(draft);toast('Подключение сохранено');
   });
   $('#provider-kind').value=p.kind;
   $('#provider-model').insertAdjacentHTML('afterend','<label for="provider-web-search">Интернет-поиск для проектов</label><select id="provider-web-search" name="web_search"><option value="none">Только подготовка текста</option><option value="responses">Responses API: самостоятельный поиск и проверка</option><option value="anthropic">Claude API: самостоятельный поиск и проверка</option></select><p class="field-help">Для проекта под ключ нужен Claude API или облачный Responses API с поддержкой интернет-поиска. Он используется для поиска, написания и проверки. Поиск может оплачиваться провайдером отдельно.</p>');
   $('#provider-web-search').value=p.web_search||'none';$('#provider-kind').addEventListener('change',()=>{if($('#provider-kind').value==='local')$('#provider-web-search').value='none';});$('#provider-url').addEventListener('input',()=>{try{if(new URL($('#provider-url').value).hostname==='api.anthropic.com'&&$('#provider-kind').value==='cloud')$('#provider-web-search').value='anthropic';}catch{}});
-  $('#provider-model').insertAdjacentHTML('afterend','<label class="runtime-choice"><input type="checkbox" name="local_runtime" '+(p.local_runtime==='flash_next'?'checked':'')+'>Поднимать Flash-Next штатным запуском на время задания</label><p class="field-help">Только для существующего локального API на порту 8002. Сохраняются защита памяти и проверка занятости; новые модели не скачиваются.</p>');
+  $('#provider-model').insertAdjacentHTML('afterend','<label class="runtime-choice"><input type="checkbox" name="local_runtime" '+(p.local_runtime?'checked':'')+'>Поднимать локальную модель штатным запуском на время задания</label><p class="field-help">Только для существующего локального API: oMLX (Qwen4) на порту 8004 или Flash-Next на порту 8002. Сохраняются защита памяти и проверка занятости; новые модели не скачиваются.</p>');
   if(p.key_present)$('#remove-provider-key').onclick=async()=>{if(!confirm('Удалить ключ этого подключения из связки ключей macOS?'))return;try{const draft=new FormData($('#settings-form'));await api('/api/providers/'+p.id+'/key','DELETE',{});$('#modal').close();await renderSettings();restoreSettingsDraft(draft);toast('Ключ удалён');}catch(e){toast(e.message,true);}};
 }
 function restoreSettingsDraft(draft){for(const key of ['prepare','review','search','screen','feeds']){const field=$('#settings-form [name="'+key+'"]');if(field)field.value=draft.get(key)||'';}}
@@ -600,6 +620,7 @@ document.addEventListener('click',async e=>{
   try{
     if(b.dataset.open)await selectMaterial(b.dataset.open);
     else if(b.dataset.view)await showView(b.dataset.view);
+    else if(b.dataset.tabView)await showView(b.dataset.tabView);
     else if(b.dataset.lang){capture();state.lang=b.dataset.lang;window.WordEditor.switchLanguage(state.lang);renderChrome();if(historyPanel)selectHistoryVersion(historyPanel,historyPanel.selected);}
     else if(b.dataset.review)await review(b.dataset.review);
     else if(b.dataset.decisionBulk)await resolveDecision('all_opinions','opinion');
@@ -612,7 +633,6 @@ document.addEventListener('click',async e=>{
       case 'demo-button':case 'empty-demo':await loadDemo();break;
       case 'archive-button':await setArchived(true);break;
       case 'restore-button':await setArchived(false);break;
-      case 'archive-toggle':state.showArchive=!state.showArchive;renderList();break;
       case 'save-button':await save();toast('Материал сохранён');break;
       case 'retry-draft':await restoreDraft(currentRecord(),state.selection,state.editEpoch);break;
       case 'discard-draft':await discardDraft();break;
