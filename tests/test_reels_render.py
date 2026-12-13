@@ -4,6 +4,7 @@ import re
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from studio.reels import render as render_mod
@@ -154,7 +155,7 @@ class AtlasTests(unittest.TestCase):
                     subs = [l for l in layers if l['scene'] == i and l['name'].startswith('sub-')]
                     if text and subs:
                         self.assertLessEqual(max(l['at'] + l['h'] for l in text), min(l['at'] for l in subs))
-                # подпись серии или «Код Права» — в безопасной зоне над текстом
+                # подпись серии или канала — в безопасной зоне над текстом
                 self.assertIn(f'top: {LABEL_TOP}px', html)
                 self.assertTrue(220 <= LABEL_TOP and LABEL_TOP + 40 <= CONTENT_TOP)
 
@@ -223,8 +224,9 @@ class StyleTests(unittest.TestCase):
         self.assertIn('налоговая нагрузка', html)
 
     def test_pick_styles(self):
-        paper = style_for('pick', {'title': 'Заголовок', 'series': None, 'cover': 'paper'})
-        self.assertEqual((paper['bg'], paper['label'], paper['layout']), ('#f4efe6', 'Код Права', 'paper'))
+        with mock.patch('studio.local_identity.local_identity', return_value={'brand_label': 'Канал'}):
+            paper = style_for('pick', {'title': 'Заголовок', 'series': None, 'cover': 'paper'})
+        self.assertEqual((paper['bg'], paper['label'], paper['layout']), ('#f4efe6', 'Канал', 'paper'))
         self.assertIn('PT Serif', paper['font'])
         signal = style_for('pick', {'title': 'Заголовок', 'series': None, 'cover': 'signal'})
         self.assertIn('Poster', signal['font'])

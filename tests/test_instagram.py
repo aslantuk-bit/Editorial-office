@@ -137,7 +137,7 @@ class CoverEverywhereTests(unittest.TestCase):
    calls.append((path.rsplit('/',1)[-1],payload))
    method=path.rsplit('/',1)[-1]
    if method=='getMe':return {'result':{'id':7,'is_bot':True}}
-   if method=='getChat':return {'result':{'id':-1001,'type':'channel','title':'Код Права'}}
+   if method=='getChat':return {'result':{'id':-1001,'type':'channel','title':'Тестовый канал'}}
    if method=='getChatMember':return {'result':{'user':{'id':7},'status':'administrator','can_post_messages':True}}
    if method=='sendPhoto':
     if photo_fails:raise DeliveryRejected('bad photo')
@@ -160,7 +160,7 @@ class CoverEverywhereTests(unittest.TestCase):
   calls=[]
   def send(host,path,token,payload=None,write=False):
    calls.append((path,payload))
-   if 'me?fields' in path:return {'id':'55','name':'Код Права','category':'СМИ'}
+   if 'me?fields' in path:return {'id':'55','name':'Тестовый канал','category':'СМИ'}
    if path.endswith('/55/photos'):return {'id':'9','post_id':'55_9'}
    raise AssertionError(path)
   c=NativeClient([{'id':'f','platform':'facebook','target':'55','verified':True,'token':'EAA'}],transport=send)

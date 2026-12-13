@@ -1,8 +1,8 @@
 """Install-specific names stay out of the source tree.
 
 data/local.json (never tracked; taken from the --data directory the service runs with) may override the macOS service label, the Dock launcher
-bundle ID and the author's name shown in the interface, e.g.
-{"service_label": "org.example.editorial-studio", "author_name": "Имя"}.
+bundle ID, the author's name shown in the interface and the channel name printed on reels, e.g.
+{"service_label": "org.example.editorial-studio", "author_name": "Имя", "brand_label": "Канал"}.
 Changing the service label after keys were saved hides those keys from the app, so an
 existing install keeps its label in this file.
 """
@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULTS = {'service_label': 'local.editorial-studio', 'dock_app_id': 'local.editorial-launcher', 'author_name': ''}
+DEFAULTS = {'service_label': 'local.editorial-studio', 'dock_app_id': 'local.editorial-launcher', 'author_name': '', 'brand_label': ''}
 
 
 DATA_ENV = 'EDITORIAL_DATA_DIR'

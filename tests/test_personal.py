@@ -196,7 +196,7 @@ class PersonalTests(unittest.TestCase):
                 if platform in fail:
                     raise ValueError('Площадка отказала')
                 sent[platform] = (content, footer, media);return {'post_id': 'p-' + platform}
-        accounts = [{'id': p, 'platform': p, 'name': p, 'remote_name': 'Код Права', 'verified': True, 'key_present': True} for p in ('telegram', 'facebook', 'instagram')]
+        accounts = [{'id': p, 'platform': p, 'name': p, 'remote_name': 'Тестовый канал', 'verified': True, 'key_present': True} for p in ('telegram', 'facebook', 'instagram')]
         self.app.accounts.public = lambda: {'accounts': accounts}
         self.app.accounts.client = lambda expected_revision=None: Client()
 

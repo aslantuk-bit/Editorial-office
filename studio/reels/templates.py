@@ -24,7 +24,7 @@ SAFE_TOP, SAFE_BOTTOM, SAFE_RIGHT = 220, 1500, 940
 SIDE = 80                     # поле слева
 LAYER_W = SAFE_RIGHT          # ширина слоёв текста (кроме фона)
 BOX_W, BOX_H = LAYER_W - SIDE, 860    # поле текста сцены: 860×860
-LABEL_TOP = 228               # подпись серии или «Код Права» над полем текста
+LABEL_TOP = 228               # подпись серии или канала над полем текста
 CONTENT_TOP = 290             # верх поля текста в кадре
 SUB_W = BOX_W
 SUB_MID = 1330                # середина полосы субтитров (1180–1480)
@@ -41,7 +41,10 @@ PT_SANS = "'PT Sans', sans-serif"
 SYSTEM = "system-ui, -apple-system, 'Helvetica Neue', sans-serif"
 PT_MONO = "'PT Mono', monospace"
 
-PICK_LABEL = 'Код Права'
+def pick_label() -> str:
+    """Название канала над текстом ролика из «Подборки»: brand_label в data/local.json; пусто — без подписи."""
+    from ..local_identity import local_identity
+    return local_identity()['brand_label']
 
 # Палитры: серия — gen_seriya.py (NAVY, WHITE, HOT, BLUE, MUTED, SOFT); подборка — раскладки cover.py.
 _PRESETS = {
@@ -77,7 +80,7 @@ def style_for(kind: str, owner: dict) -> dict:
                подпись «Серия: <название>»;
       cover  — раскладка обложки поста подборки (pick.cover: night paper signal section grid split);
                пустая или незнакомая — выбирается по заголовку, как у старых обложек (cover.style_of);
-               подпись «Код Права».
+               подпись канала (brand_label из data/local.json).
     kind ('pick' | 'personal') на стиль не влияет: всё решает owner.
 
     Результат: {'bg','fg','accent','font','label'} и служебные ключи шаблонов: 'layout' (series или
@@ -91,7 +94,7 @@ def style_for(kind: str, owner: dict) -> dict:
     layout = style_of({'pick': {'cover': owner.get('cover')}, 'title': owner.get('title') or ''})
     if layout not in _PRESETS:
         layout = 'night'
-    return {**_PRESETS[layout], 'layout': layout, 'label': PICK_LABEL}
+    return {**_PRESETS[layout], 'layout': layout, 'label': pick_label()}
 
 
 # ---------- ширина текста ----------
@@ -566,7 +569,7 @@ def atlas_html(script, durations, style):
     Фон один на ролик: его запись повторяется у каждой сцены с теми же y и h.
     Текст, который не влезает в 860×860 даже при 44 px, — ValueError('Слишком длинно: сцена N') (N с 1).
     """
-    st = {**_PRESETS['night'], 'layout': 'night', 'label': PICK_LABEL, **(style or {})}
+    st = {**_PRESETS['night'], 'layout': 'night', 'label': pick_label(), **(style or {})}
     if st['layout'] not in _PRESETS:
         st['layout'] = 'series' if 'Poster' in st['font'] else 'night'
     scenes = script.get('scenes') or []
