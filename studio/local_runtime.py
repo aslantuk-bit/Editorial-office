@@ -13,7 +13,7 @@ from urllib.request import build_opener,ProxyHandler,HTTPRedirectHandler
 MODEL_IDS={'mtplx-flash-next-optimized-speed':'official','mtplx-flash-next-uncensored-optimized-speed':'uncensored'}
 LAUNCHER=Path.home()/'.local/bin/flash-server'
 # oMLX с Qwen4-35B-A3B (с 06.12.2026 основная локальная модель вместо Flash-Next): порт 8004, omlx-server.
-OMLX_MODELS={'Qwen4-35B-A3B-oQ8e-mtp','Qwen4-35B-A3B-Uncensored-oQ8e-mtp'}
+OMLX_MODELS={'Qwen4-35B-A3B-oQ8e-mtp','Flux-35B-A3B-CyberAgent-oQ8e-mtp'}
 OMLX_LAUNCHER=Path.home()/'.local/bin/omlx-server'
 RUNTIMES={'flash_next':{'port':8002,'models':set(MODEL_IDS),'launcher':LAUNCHER,'title':'Flash-Next'},
           'omlx':{'port':8004,'models':OMLX_MODELS,'launcher':OMLX_LAUNCHER,'title':'oMLX (Qwen4)'}}

@@ -27,6 +27,15 @@ class Fake:
             return {'picks': [{'url': u, 'category': 'life', 'angle': 'мысль'} for u in urls[:3]]}
         if keys == ['title', 'body']:
             return {'title': 'Заголовок ' + self.name, 'body': 'Пост ' * 80}
+        if keys == ['items', 'title', 'body']:
+            return {'items': [{'claim': 'Закон бьёт по ИП', 'verdict': 'ok', 'why': '', 'fix': ''},
+                              {'claim': 'Штраф вырастет вдвое', 'verdict': 'weak', 'why': 'В источнике нет суммы', 'fix': 'Убрать цифру'}],
+                    'title': 'Заголовок поправлен', 'body': 'Пост поправлен ' * 50}
+        if keys == ['items', 'context', 'counter', 'title', 'body']:
+            return {'items': [{'claim': 'Проект принят', 'verdict': 'wrong', 'why': 'Он только в Мажилисе', 'fix': 'Писать «проект»', 'urls': ['https://parlam.kz/a', 'https://evil.example/made-up']},
+                              {'claim': 'Закон бьёт по ИП', 'verdict': 'ok', 'why': '', 'fix': '', 'urls': []}],
+                    'context': [{'fact': 'Минюст против', 'url': 'https://adilet.zan.kz/b'}, {'fact': 'Выдумка', 'url': 'https://nowhere.kz'}],
+                    'counter': 'Норма временная — на год', 'title': 'Заголовок расследован', 'body': 'Пост расследован ' * 50}
         if keys == ['title', 'body', 'fixes']:
             return {'title': 'Заголовок', 'body': 'Пост исправлен ' * 50, 'fixes': ['дата']}
         return {'kk_title': 'Тақырып', 'kk_body': 'Пост kk', 'en_title': 'Title', 'en_body': 'Post en'}
@@ -116,6 +125,78 @@ class MorningTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.update_pick(mid, published['revision'], {'body': 'x'})
 
+    def test_each_morning_post_gets_its_own_manner_and_cover(self):
+        from studio.morning import MANNERS
+        from studio.cover import STYLES
+        class Chooser(Fake):
+            def complete(self, messages, schema=None):
+                if schema['required'] == ['picks']:
+                    import json
+                    urls = [p['url'] for p in json.loads(messages[-1]['content'].split('Материалы:\n', 1)[1])]
+                    return {'picks': [{'url': u, 'category': 'life', 'angle': 'мысль', 'manner': 'cold'} for u in urls[:3]]}
+                return super().complete(messages, schema)
+        w = Fake()
+        ids = self.service(writer=w, selector=Chooser()).run('2026-12-02', 'run1')['material_ids']
+        picks = [self.store.get(i)['pick'] for i in ids]
+        self.assertEqual(len({p['manner'] for p in picks}), 3);self.assertIn('cold', [p['manner'] for p in picks])
+        self.assertEqual(len({p['cover'] for p in picks}), 3)
+        self.assertTrue(all(p['manner'] in MANNERS and p['cover'] in STYLES for p in picks))
+
+    def test_next_morning_avoids_recent_manners_and_covers(self):
+        svc = self.service()
+        first = [self.store.get(i)['pick'] for i in svc.run('2026-12-02', 'run1')['material_ids']]
+        self.store.set_setting('candidate_bank', {f'https://example.kz/more/{i}': {'url': f'https://example.kz/more/{i}', 'title': f'Суд {i}',
+                               'published_at': datetime.now(timezone.utc).isoformat(), 'source_id': f'm{i}'} for i in range(4)})
+        second = [self.store.get(i)['pick'] for i in self.service().run('2026-12-03', 'run2')['material_ids']]
+        self.assertFalse({p['manner'] for p in first} & {p['manner'] for p in second})
+        self.assertFalse({p['cover'] for p in first} & {p['cover'] for p in second})
+
+    def test_manner_reaches_the_writer_prompt(self):
+        from studio.morning import MANNERS
+        class Spy(Fake):
+            def complete(self, messages, schema=None):
+                if schema['required'] == ['title', 'body']:
+                    self.seen = messages[0]['content']
+                return super().complete(messages, schema)
+        w = Spy();self.service(writer=w).write({'url': 'https://x.kz/a', 'text': SOURCE_TEXT}, 'мысль', [], 'questions')
+        self.assertIn('«' + MANNERS['questions'][0] + '»', w.seen);self.assertNotIn(MANNERS['alarm'][2][:40], w.seen)
+
+    def test_law_topic_is_reserved_one_place_of_three(self):
+        """A draft or a fresh law gets one of three posts even if the model passes it over."""
+        b = bank(6)
+        law = 'https://example.kz/news/law'
+        b[law] = {'url': law, 'title': 'Мажилис одобрил законопроект о защите прав потребителей',
+                  'published_at': (datetime.now(timezone.utc) - timedelta(days=3)).isoformat(), 'source_id': 'parl'}
+        self.store.set_setting('candidate_bank', b)
+        class Skip(Fake):
+            def complete(self, messages, schema=None):
+                if schema['required'] == ['picks']:
+                    import json
+                    packets = json.loads(messages[-1]['content'].split('Материалы:\n', 1)[1])
+                    self.packets = packets
+                    return {'picks': [{'url': p['url'], 'category': 'life', 'angle': 'мысль', 'manner': 'short'}
+                                      for p in packets if not p.get('law')][:3]}
+                return super().complete(messages, schema)
+        s = Skip();result = self.service(selector=s).run('2026-12-10', 'run1')
+        self.assertTrue(any(p.get('law') for p in s.packets))
+        made = [self.store.get(i) for i in result['material_ids']]
+        self.assertEqual(len(made), 3)
+        lawpost = [m for m in made if m['origin_url'].endswith('/law')]
+        self.assertEqual(len(lawpost), 1)
+        self.assertEqual(lawpost[0]['pick']['manner'], 'audit')
+        self.assertIn('коллизи', lawpost[0]['angle'])
+    def test_no_law_topics_means_no_forced_pick(self):
+        result = self.service().run('2026-12-10', 'run1')
+        made = [self.store.get(i) for i in result['material_ids']]
+        self.assertEqual(len(made), 3)
+        self.assertFalse(any(m['pick']['manner'] == 'audit' and 'коллизи' in (m.get('angle') or '') for m in made))
+    def test_law_topic_detection(self):
+        from studio.morning import is_law_topic
+        for title in ('Мажилис одобрил законопроект о связи', 'В Трудовом кодексе появится понятие', 'Проект закона о платформенной занятости',
+                      'Президент подписал закон о медиации', 'Поправки в Налоговый кодекс вступают в силу', 'Заң жобасы Мәжілісте қаралды'):
+            self.assertTrue(is_law_topic({'title': title}), title)
+        for title in ('Курс тенге укрепился', 'Apple оштрафовали в ЕС на 500 млн евро', 'Суд арестовал имущество чиновника'):
+            self.assertFalse(is_law_topic({'title': title}), title)
     def test_ask_tries_each_model(self):
         sleeps = []
         a, b = Fake(fail=99), Fake()
@@ -136,7 +217,7 @@ class PicksAPITests(unittest.TestCase):
         self.patch = patch('studio.morning.read_source', lambda url, prefer_article=False: {'id': url, 'url': url, 'title': 't', 'text': SOURCE_TEXT})
         self.patch.start()
     def tearDown(self):
-        self.patch.stop();self.app.executor.shutdown(wait=True);self.app.pick_executor.shutdown(wait=True);self.tmp.cleanup()
+        self.patch.stop();self.app.executor.shutdown(wait=True);self.app.pick_executor.shutdown(wait=True);self.app.investigate_executor.shutdown(wait=True);self.tmp.cleanup()
     def test_cover_preview_renders_title_once(self):
         from unittest.mock import patch
         self.app.dispatch('POST', '/api/picks', {});self.app.executor.submit(lambda: None).result()
@@ -145,7 +226,18 @@ class PicksAPITests(unittest.TestCase):
             s1, r1 = self.app.dispatch('GET', '/api/picks/' + m['id'] + '/cover', {})
             s2, r2 = self.app.dispatch('GET', '/api/picks/' + m['id'] + '/cover', {})
         self.assertEqual((s1, r1['title'], r1['image']), (200, m['title'], 'data:image/jpeg;base64,anBlZw=='))
-        self.assertEqual(r2, r1);draw.assert_called_once_with(m['title'])
+        self.assertEqual(r2, r1);draw.assert_called_once_with(m['title'], style=m['cover_style'])
+    def test_other_cover_changes_layout_and_redraws(self):
+        from unittest.mock import patch
+        from studio.cover import next_style
+        self.app.dispatch('POST', '/api/picks', {});self.app.executor.submit(lambda: None).result()
+        m = self.app.dispatch('GET', '/api/picks', {})[1]['waiting'][0]
+        status, changed = self.app.dispatch('POST', '/api/picks/' + m['id'] + '/cover', {'revision': m['revision']})
+        self.assertEqual((status, changed['pick']['cover']), (200, next_style(m['cover_style'])))
+        self.assertEqual((changed['body'], changed['title']), (m['body'], m['title']))
+        with patch('studio.cover.render_cover', return_value=b'jpeg') as draw:
+            r = self.app.dispatch('GET', '/api/picks/' + m['id'] + '/cover', {})[1]
+        draw.assert_called_once_with(m['title'], style=changed['pick']['cover']);self.assertEqual(r['style'], changed['pick']['cover'])
     def test_plan_routes(self):
         from datetime import timedelta
         from studio.plan import local_now
@@ -159,11 +251,13 @@ class PicksAPITests(unittest.TestCase):
         self.assertEqual(self.app.dispatch('POST', '/api/plan/template', {'slots': {'1': ['09:30']}})[1], {'template': {'1': ['09:30']}})
         self.assertEqual(self.app.dispatch('GET', '/api/plan/week/bad', {})[0], 422)
     def test_bilingual_post_and_instagram_limit_fallback(self):
-        sent = {}
+        sent = {};comments = []
         class Client:
             accounts = [{'platform': 'facebook', 'verified': True, 'target': '1', 'token': 't'}]
             def create_post(s, aid, platform, content, media=None, pending=None, text_format='plain', footer=None):
                 sent[platform] = (content, footer);return {'post_id': '7'}
+            def add_comment(s, aid, platform, post_id, text):
+                comments.append((platform, post_id, text));return 'c1'
         accounts = [{'id': p, 'platform': p, 'name': p, 'verified': True, 'key_present': True} for p in ('telegram', 'instagram')]
         self.app.accounts.public = lambda: {'accounts': accounts}
         self.app.accounts.client = lambda expected_revision=None: Client()
@@ -178,7 +272,12 @@ class PicksAPITests(unittest.TestCase):
         self.assertIn('🇰🇿', sent['telegram'][0]);self.assertIn('·', sent['telegram'][1])
         self.assertNotIn('🇰🇿', sent['instagram'][0])
         d = self.store.get(m['id'])['pick']['deliveries']
-        self.assertEqual((d['telegram']['langs'], d['instagram']['langs']), (['ru', 'kk'], ['ru']));self.assertIn('note', d['instagram'])
+        # Instagram: русский постом, казахский — одним первым комментарием (13.12.2026)
+        self.assertEqual((d['telegram']['langs'], d['instagram']['langs']), (['ru', 'kk'], ['ru', 'kk']))
+        self.assertEqual(d['instagram']['comment'], {'status': 'published', 'ids': ['c1']})
+        self.assertEqual(len(comments), 1);self.assertEqual(comments[0][:2], ('instagram', '7'))
+        self.assertTrue(comments[0][2].startswith('🇰🇿 '));self.assertIn('Қазақша мәтін', comments[0][2]);self.assertNotIn('Қазақша', sent['instagram'][0])
+        self.assertNotIn('comment', d['telegram'])
     def test_more_picks_then_publish_simpler_dismiss(self):
         status, job = self.app.dispatch('POST', '/api/picks', {})
         self.assertEqual(status, 202, job)
@@ -203,6 +302,73 @@ class PicksAPITests(unittest.TestCase):
         # a second manual run the same day gets its own record and the one topic left
         status, job = self.app.dispatch('POST', '/api/picks', {});self.app.executor.submit(lambda: None).result()
         self.assertIn('+', job['day']);self.assertEqual(len(self.app.dispatch('GET', '/api/picks', {})[1]['waiting']), 2)
+
+    def test_rephrase_modes_and_arguments_check_with_fix(self):
+        self.app.dispatch('POST', '/api/picks', {});self.app.executor.submit(lambda: None).result()
+        m = self.app.dispatch('GET', '/api/picks', {})[1]['waiting'][0]
+        before = self.store.get(m['id'])['pick']['manner']
+        status, job = self.app.dispatch('POST', '/api/picks/' + m['id'] + '/rephrase', {'revision': m['revision'], 'mode': 'other'})
+        self.assertEqual(status, 202, job);self.app.pick_executor.submit(lambda: None).result()
+        after = self.store.get(m['id'])
+        self.assertEqual(after['pick']['rewrites'], 1);self.assertNotEqual(after['pick']['manner'], before)
+        status, job = self.app.dispatch('POST', '/api/picks/' + m['id'] + '/rephrase', {'revision': after['revision'], 'mode': 'simpler'})
+        self.assertEqual(status, 202, job);self.app.pick_executor.submit(lambda: None).result()
+        shorter = self.store.get(m['id'])
+        self.assertEqual(shorter['pick']['manner'], after['pick']['manner']);self.assertEqual(shorter['pick']['rewrites'], 2)
+        for bad in ('poem', 'shorter'):
+            status, _ = self.app.dispatch('POST', '/api/picks/' + m['id'] + '/rephrase', {'revision': shorter['revision'], 'mode': bad})
+            self.assertEqual(status, 422)
+        # проверка доводов: итог в посте, исправление по кнопке, перевод обновляется
+        status, job = self.app.dispatch('POST', '/api/picks/' + m['id'] + '/arguments', {'revision': shorter['revision']})
+        self.assertEqual(status, 202, job);self.app.pick_executor.submit(lambda: None).result()
+        checked = self.store.get(m['id']);args = checked['pick']['arguments']
+        self.assertEqual([i['verdict'] for i in args['items']], ['ok', 'weak'])
+        self.assertEqual(args['fixed']['title'], 'Заголовок поправлен');self.assertEqual(checked['body'], shorter['body'])
+        status, fixed = self.app.dispatch('POST', '/api/picks/' + m['id'] + '/arguments-apply', {'revision': checked['revision']})
+        self.assertEqual(status, 200, fixed);self.assertTrue(fixed['body'].startswith('Пост поправлен'))
+        self.assertIsNone(fixed['pick']['arguments']['fixed'])
+        self.app.pick_executor.submit(lambda: None).result()
+        status, again = self.app.dispatch('POST', '/api/picks/' + m['id'] + '/arguments-apply', {'revision': self.store.get(m['id'])['revision']})
+        self.assertEqual(status, 422)
+    def test_investigate_searches_twice_and_keeps_only_found_links(self):
+        class Searcher:
+            def __init__(s):s.calls=[]
+            def search(s, brief, title, url, *, gaps=None, max_searches=4, deadline=None):
+                s.calls.append((brief[:40], max_searches))
+                return {'summary': 'Проект во втором чтении. Минюст против.', 'queries': ['проект закона'],
+                        'sources': [{'url': 'https://parlam.kz/a', 'title': 'Мажилис'}, {'url': 'https://adilet.zan.kz/b', 'title': 'Әділет'}]}
+        self.app.dispatch('POST', '/api/picks', {});self.app.executor.submit(lambda: None).result()
+        m = self.app.dispatch('GET', '/api/picks', {})[1]['waiting'][0]
+        searcher = Searcher();self.app.search_model = lambda *a, **k: searcher
+        status, job = self.app.dispatch('POST', '/api/picks/' + m['id'] + '/arguments', {'revision': m['revision'], 'deep': True})
+        self.assertEqual(status, 202, job);self.app.investigate_executor.submit(lambda: None).result()
+        self.assertEqual(len(searcher.calls), 2);self.assertTrue(all(n == 8 for _, n in searcher.calls))
+        a = self.store.get(m['id'])['pick']['arguments']
+        self.assertEqual(a['mode'], 'deep');self.assertEqual(a['items'][0]['verdict'], 'wrong')
+        self.assertEqual(a['items'][0]['urls'], ['https://parlam.kz/a'])          # выдуманная ссылка отброшена
+        self.assertEqual([c['url'] for c in a['context']], ['https://adilet.zan.kz/b', ''])
+        self.assertNotIn('—', a['counter']);self.assertEqual(a['fixed']['title'], 'Заголовок расследован')
+        self.assertEqual(len(a['pages']), 2)
+        view = self.app.dispatch('GET', '/api/picks', {})[1]['waiting']
+        self.assertTrue(next(v for v in view if v['id'] == m['id'])['arguments_fresh'])
+        status, _ = self.app.dispatch('POST', '/api/picks/' + m['id'] + '/arguments', {'revision': self.store.get(m['id'])['revision'], 'deep': 'yes'})
+        self.assertEqual(status, 422)
+    def test_investigate_without_web_search_fails_clearly(self):
+        self.app.dispatch('POST', '/api/picks', {});self.app.executor.submit(lambda: None).result()
+        m = self.app.dispatch('GET', '/api/picks', {})[1]['waiting'][0]
+        status, job = self.app.dispatch('POST', '/api/picks/' + m['id'] + '/arguments', {'revision': m['revision'], 'deep': True})
+        self.assertEqual(status, 202, job);self.app.investigate_executor.submit(lambda: None).result()
+        self.assertNotIn('arguments', self.store.get(m['id'])['pick'])
+    def test_arguments_fix_refused_after_text_changed(self):
+        self.app.dispatch('POST', '/api/picks', {});self.app.executor.submit(lambda: None).result()
+        m = self.app.dispatch('GET', '/api/picks', {})[1]['waiting'][0]
+        self.app.dispatch('POST', '/api/picks/' + m['id'] + '/arguments', {'revision': m['revision']});self.app.pick_executor.submit(lambda: None).result()
+        m = self.store.get(m['id'])
+        self.app.dispatch('POST', '/api/picks/' + m['id'] + '/edit', {'revision': m['revision'], 'lang': 'ru', 'title': m['title'], 'body': 'Свой текст автора ' * 20})
+        self.app.pick_executor.submit(lambda: None).result()
+        m = self.store.get(m['id'])
+        status, _ = self.app.dispatch('POST', '/api/picks/' + m['id'] + '/arguments-apply', {'revision': m['revision']})
+        self.assertEqual(status, 409)
 
 
 class PickEditTests(PicksAPITests):

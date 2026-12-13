@@ -20,8 +20,10 @@ Tech Garden|https://techgarden.kz/|html|technology|KZ|ru
 Национальный банк|https://nationalbank.kz/ru/news/press-relizy|html|life|KZ|ru
 Правительство РК|https://primeminister.kz/ru/news|html|institutions|KZ|ru
 Акорда|https://www.akorda.kz/ru/events|html|institutions|KZ|ru
-Мажилис|https://www.parlam.kz/ru/mazhilis/news|html|institutions|KZ|ru
-Сенат|https://senate.parlam.kz/ru-RU/news|html|institutions|KZ|ru
+Курултай — законопроекты|https://quryltai.kz/api/core/draft-laws/?limit=20|api|institutions|KZ|ru
+Курултай — новости|https://quryltai.kz/api/main/posts/?limit=20|api|institutions|KZ|ru
+Открытые НПА — проекты законов|https://legalacts.egov.kz/application/advancedsearch?typeId=629|api|institutions|KZ|ru
+Открытые НПА — концепции законов|https://legalacts.egov.kz/application/advancedsearch?typeId=7002|api|institutions|KZ|ru
 Минюст РК|https://www.gov.kz/memleket/entities/adilet/press/news?lang=ru|html|institutions|KZ|ru
 Налоговые органы РК|https://www.gov.kz/memleket/entities/kgd/press/news?lang=ru|html|life|KZ|ru
 Финансовый регулятор РК|https://www.gov.kz/memleket/entities/ardfm/press/news?lang=ru|html|life|KZ|ru
@@ -73,3 +75,5 @@ Ars Technica — Policy|https://feeds.arstechnica.com/arstechnica/tech-policy|fe
 CATALOG=[dict(zip(('name','url','kind','stream','jurisdiction','language'),line.split('|'))) for line in _DATA.splitlines()]
 # Endpoints replaced in later catalog versions; their saved entries are switched off once.
 RETIRED={2:('https://nationalbank.kz/ru',)}  # the home page lists the site menu, not news
+# 3: с 2026 года парламент однопалатный (Курултай); сайты Мажилиса и Сената стали архивом (последние записи 26.06.2026).
+RETIRED[3]=('https://www.parlam.kz/ru/mazhilis/news','https://senate.parlam.kz/ru-RU/news')

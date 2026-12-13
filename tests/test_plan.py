@@ -45,3 +45,28 @@ class PlanTests(unittest.TestCase):
     def test_published_post_cannot_be_planned(self):
         self.store.publish_pick(self.a['id'],self.store.get(self.a['id'])['revision'])
         with self.assertRaises(ValueError):self.plan.schedule(self.a['id'],self.at(timedelta(hours=1)))
+    def test_no_network_after_wake_keeps_plan_waiting(self):
+        # 07.12 и 08.12: закрытый Mac проснулся «в темноте», сеть не поднялась, все площадки отказали.
+        self.app.network_ready=lambda:False
+        self.plan.schedule(self.a['id'],self.at(timedelta(minutes=5)))
+        self.plan.publish_due(local_now()+timedelta(minutes=6))
+        self.assertEqual(self.app.published,[])
+        self.assertNotEqual(self.store.get(self.a['id'])['status'],'approved')
+        self.app.network_ready=lambda:True
+        self.plan.publish_due(local_now()+timedelta(minutes=7))
+        self.assertEqual(self.app.published,[self.a['id']])
+    def test_failed_delivery_is_resent_a_few_times_then_left_alone(self):
+        self.store.publish_pick(self.a['id'],self.store.get(self.a['id'])['revision'])
+        self.store.set_pick_delivery(self.a['id'],'telegram',{'status':'failed','error':'сеть'})
+        sent=[];self.app.start_pick_delivery=lambda id:sent.append(id)
+        t=local_now()
+        for i in range(10):self.plan.publish_due(t+timedelta(minutes=10*i))
+        self.assertEqual(sent,[self.a['id']]*3)
+    def test_unknown_delivery_is_never_resent(self):
+        self.store.publish_pick(self.a['id'],self.store.get(self.a['id'])['revision'])
+        self.store.set_pick_delivery(self.a['id'],'telegram',{'status':'unknown','error':'нет ответа'})
+        sent=[];self.app.start_pick_delivery=lambda id:sent.append(id)
+        self.plan.publish_due(local_now()+timedelta(minutes=10))
+        self.assertEqual(sent,[])
+    def test_default_windows_are_8_and_18_on_weekdays(self):
+        self.assertEqual(self.plan.template(),{str(d):['08:00','18:00'] for d in range(5)})

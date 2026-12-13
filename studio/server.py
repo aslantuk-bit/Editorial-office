@@ -67,6 +67,9 @@ class Application:
         self.store=store
         self.executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix="editorial")
         self.pick_executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix="pick-rewrite")
+        self.investigate_executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix="pick-investigate")
+        # Ролики (сценарий, сборка, образцы голоса, отправка видео с ожиданием Instagram) идут отдельно: посты их не ждут.
+        self.reel_executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix="reels")
         self.store.interrupt_jobs()
         self.profiles=Profiles(store)
         from .translations import Translations
@@ -102,6 +105,10 @@ class Application:
         self.scheduler=Scheduler(self)
         from .plan import Plan
         self.plan=Plan(self)
+        from .personal import PersonalPosts
+        self.personal=PersonalPosts(store)
+        from .reels.service import Reels
+        self.reels=Reels(self)
         self.auth_token=secrets.token_urlsafe(32)
         self.receipt_key=self.store.setting('receipt_key')
         if not self.receipt_key:
@@ -151,11 +158,19 @@ class Application:
         return model_client(cfg,key_loader=lambda key=key:key,research=research)
     def model_pair(self,task,allow_external,cloud_consent=None,library=False):
         if task=='human_check':return None,None
+        if task=='reels':
+            with self.profiles.lock:provider=self._configured('reels',allow_external,cloud_consent)
+            return provider,provider
         searching=library and task in ('prepare','research')
         with self.profiles.lock:
             provider=self._configured('prepare' if task=='prepare' or searching else 'review',allow_external,cloud_consent,research=searching)
             reviewer=self._configured('review',allow_external,cloud_consent) if task=='prepare' or searching else provider
         return provider,reviewer
+    def reel_models(self,allow_external=None,cloud_consent=None):
+        # Reel scripts use the «reels» role, or the prepare role when it is empty; cloud consent is the one given for the morning schedule.
+        consent=cloud_consent if cloud_consent is not None else self.schedule_consent()
+        allow=bool(consent) if allow_external is None else allow_external
+        with self.profiles.lock:return [self._configured('reels',allow,consent)]
     def search_model(self,allow_external,cloud_consent=None,research=True):
         # Web search, picking sources and the daily topic; the publication itself is written and checked by the prepare and review roles.
         with self.profiles.lock:return self._configured('search',allow_external,cloud_consent,research=research)
@@ -221,6 +236,9 @@ class Application:
     def picks_view(self):
         today=datetime.now(ZoneInfo('Asia/Almaty')).date().isoformat()
         materials=[m for m in self.store.list() if m.get('pick') and not m.get('archived_at')]
+        from .series import is_series,group
+        series=[m for m in materials if is_series(m)]
+        materials=[m for m in materials if not is_series(m)]
         waiting=sorted([m for m in materials if m['status']!='approved'],key=lambda m:m['created_at'],reverse=True)
         def still_here(m):
             # Опубликованный пост уходит из «Подборки» (он в «Библиотеке» → «Опубликованные» и в календаре);
@@ -237,33 +255,95 @@ class Application:
             retries=self.store.setting('morning_retries',{}).get(today,0)
             auto=retries<3 and run['day']==today and self.scheduler.status()['schedule']['enabled']
             run={'status':'retrying' if auto else 'failed','day':run['day'],'message':'Подборка задержалась, повторим сама' if auto else 'Не получилось. Нажмите «Подобрать ещё» ещё раз чуть позже.'}
-        busy={m['id']:(self.store.active_job(m['id']) or {}).get('task') for m in materials}
-        view=lambda m:{k:m.get(k) for k in ('id','revision','title','body','kk_body','en_body','origin_url','category','status','created_at','pick')}|{'rewriting':busy[m['id']]=='simpler','translating':busy[m['id']]=='translate_pick','delivering':busy[m['id']]=='deliver_pick'}
+        busy={m['id']:(self.store.active_job(m['id']) or {}).get('task') for m in materials+series}
+        from .cover import style_of,STYLES
+        from .morning import MANNERS
+        import hashlib
+        def arguments_fresh(m):
+            a=(m.get('pick') or {}).get('arguments') or {}
+            return bool(a) and a.get('body_sha')==hashlib.sha256(m['body'].encode()).hexdigest()
+        view=lambda m:{k:m.get(k) for k in ('id','revision','title','body','kk_body','en_body','origin_url','category','status','created_at','pick')}|{'cover_style':'series' if (m.get('pick') or {}).get('cover_file') else style_of(m),'rewriting':busy[m['id']] in ('simpler','rephrase'),'checking':busy[m['id']]=='arguments','arguments_fresh':arguments_fresh(m),'reel':self.reels.list_view('pick',m['id']),'translating':busy[m['id']]=='translate_pick','delivering':busy[m['id']]=='deliver_pick'}
         targets=[{'platform':a['platform'],'name':a.get('remote_name') or a['name']} for a in self.pick_targets()]
-        return {'waiting':[view(m) for m in waiting],'chosen':[view(m) for m in chosen],'run':run,'schedule':self.scheduler.status()['schedule'],'targets':targets,'ai_note':AI_NOTE,'publish_langs':self.store.setting('publish_langs',['ru'])}
+        blocks=[{**b,'posts':[view(m) for m in b['posts']]} for b in group(series)]
+        return {'waiting':[view(m) for m in waiting],'chosen':[view(m) for m in chosen],'series':blocks,'run':run,'schedule':self.scheduler.status()['schedule'],'targets':targets,'ai_note':AI_NOTE,'publish_langs':self.store.setting('publish_langs',['ru']),
+                'manners':{k:v[0] for k,v in MANNERS.items()},'covers':STYLES}
+    def next_pick_cover(self,id,revision):
+        """«Другая обложка»: следующая раскладка по кругу; текст поста не меняется."""
+        from .cover import style_of,next_style
+        m=self.store.get(id)
+        if not m.get('pick'):raise ValueError('Это не пост подборки')
+        if m['pick'].get('cover_file'):raise ValueError('У поста серии своя обложка')
+        if self.store.active_job(id):raise Conflict('Дождитесь, пока закончится текущее действие')
+        return self.store.update_pick(id,revision,{'pick':{**m['pick'],'cover':next_style(style_of(m))}})
     def start_simpler(self,id,revision):
-        from .morning import MorningPicks
+        return self.start_rephrase(id,revision,'simpler')
+    def _pick_job(self,id,revision,task,message):
         material=self.store.get(id)
         if not material.get('pick'):raise ValueError('Это не пост подборки')
+        if material.get('archived_at'):raise ValueError('Материал в архиве')
         if material['revision']!=revision:raise Conflict('Пост изменился. Обновите страницу.')
         consent=self.schedule_consent()
         provider,reviewer=self.model_pair('prepare',bool(consent),consent)
-        job=dict(id=uuid.uuid4().hex,material_id=id,task='simpler',status='queued',message='Переписываем проще',created_at=now(),error=None)
+        job=dict(id=uuid.uuid4().hex,material_id=id,task=task,status='queued',message=message,created_at=now(),error=None)
         self.store.reserve_job(id,job)
+        return material,provider,reviewer,job
+    def start_rephrase(self,id,revision,mode):
+        """«Переформулировать»: проще, короче или другой манерой. Перевод и сверка фактов делаются заново."""
+        from .morning import MorningPicks,REPHRASE,REPHRASE_NAMES
+        if mode not in REPHRASE:raise ValueError('Неизвестный вариант переформулировки')
+        material,provider,reviewer,job=self._pick_job(id,revision,'rephrase','Переформулирую: '+REPHRASE_NAMES[mode].lower())
         def execute():
             job['status']='running';self.store.job(job['id'],job)
             try:
                 service=MorningPicks(self.store,provider,reviewer,None,signer=self.source_receipt)
-                post,fixes,langs=service.simpler(material)
-                pick={**material['pick'],'kk_title':langs['kk_title'],'en_title':langs['en_title'],'fixes':fixes,'rewrites':material['pick'].get('rewrites',0)+1}
+                post,fixes,langs,manner=service.rephrase(material,mode)
+                pick={k:v for k,v in material['pick'].items() if k!='arguments'}
+                pick.update(kk_title=langs['kk_title'],en_title=langs['en_title'],fixes=fixes,rewrites=material['pick'].get('rewrites',0)+1)
+                if manner:pick['manner']=manner
                 self.store.update_pick(id,revision,{'title':post['title'],'body':post['body'],'kk_body':langs['kk_body'],'en_body':langs['en_body'],'pick':pick})
                 job.update(status='done',message='Готово')
             except Exception as e:
-                job.update(status='failed',error=str(e) if isinstance(e,ValueError) else 'Не получилось переписать')
+                job.update(status='failed',error=str(e) if isinstance(e,ValueError) else 'Не получилось переформулировать')
                 save_model_output(self.store,e)
             self.store.job(job['id'],job)
         self.pick_executor.submit(execute)
         return job
+    def start_arguments(self,id,revision,deep=False):
+        """«Проверить доводы»: по источнику или «Расследовать» с глубоким веб-поиском. Итог виден, пока текст не изменился."""
+        from .morning import MorningPicks
+        import hashlib
+        if not isinstance(deep,bool):raise ValueError('Неверный режим проверки')
+        material,provider,reviewer,job=self._pick_job(id,revision,'arguments','Расследую: ищу по вопросу в сети' if deep else 'Проверяю доводы')
+        searcher=self.search_model(True,self.schedule_consent()) if deep else None
+        def execute():
+            job['status']='running';self.store.job(job['id'],job)
+            try:
+                service=MorningPicks(self.store,provider,reviewer,None,signer=self.source_receipt)
+                result=service.investigate(material,searcher) if deep else service.check_arguments(material)
+                result.update(body_sha=hashlib.sha256(material['body'].encode()).hexdigest(),checked_at=now())
+                self.store.update_pick(id,revision,{'pick':{**material['pick'],'arguments':result}})
+                job.update(status='done',message='Готово')
+            except Exception as e:
+                job.update(status='failed',error=str(e) if isinstance(e,ValueError) else 'Не получилось проверить доводы')
+                save_model_output(self.store,e)
+            self.store.job(job['id'],job)
+        # Расследование идёт минутами: отдельная очередь, чтобы не держать переводы и публикацию других постов.
+        (self.investigate_executor if deep else self.pick_executor).submit(execute)
+        return job
+    def apply_arguments(self,id,revision):
+        """«Исправить»: подставляет исправленный проверкой вариант и обновляет перевод."""
+        material=self.store.get(id)
+        if not material.get('pick'):raise ValueError('Это не пост подборки')
+        if self.store.active_job(id):raise Conflict('Дождитесь, пока закончится текущее действие')
+        args=material['pick'].get('arguments') or {}
+        fixed=args.get('fixed')
+        if not fixed:raise ValueError('Исправлять нечего')
+        import hashlib
+        if args.get('body_sha')!=hashlib.sha256(material['body'].encode()).hexdigest():raise Conflict('Текст изменился после проверки. Проверьте доводы заново.')
+        pick={**material['pick'],'arguments':{**args,'fixed':None,'applied_at':now()}}
+        result=self.store.update_pick(id,revision,{'title':fixed['title'],'body':fixed['body'],'pick':pick})
+        self.start_pick_translation(id)
+        return result
     def edit_pick(self,id,revision,lang,title,body):
         """Правка автора в карточке. Русскую правку переводим сами; факты не перепроверяем: это текст автора."""
         if lang not in ('ru','kk','en'):raise ValueError('Неизвестный язык')
@@ -280,6 +360,13 @@ class Application:
             return result
         field,key=('kk_body','kk_title') if lang=='kk' else ('en_body','en_title')
         return self.store.update_pick(id,revision,{field:body,'pick':{**material['pick'],key:title}})
+    def translate_pick(self,id):
+        """«Перевести»: казахский и английский по русскому тексту (посты серии приходят без перевода)."""
+        material=self.store.get(id)
+        if not material.get('pick'):raise ValueError('Это не пост подборки')
+        if material['status']=='approved':raise ValueError('Пост уже выбран для публикации')
+        if self.store.active_job(id):raise Conflict('Дождитесь, пока закончится текущее действие')
+        return self.start_pick_translation(id)
     def start_pick_translation(self,id):
         from .morning import MorningPicks
         consent=self.schedule_consent()
@@ -315,15 +402,21 @@ class Application:
     def pick_cover(self,id):
         """Instagram cover preview: exactly the picture start_pick_delivery will render for this title."""
         import base64
-        from .cover import render_cover
+        from .cover import render_cover,style_of
+        from .series import cover_jpeg
         m=self.store.get(id)
         if not m.get('pick'):raise KeyError(id)
-        title=m['title'];cache=self.__dict__.setdefault('_cover_cache',{})
-        if title not in cache:
+        own=cover_jpeg(self.store,m)
+        if own is not None:return {'id':id,'title':m['title'],'style':'series','image':'data:image/jpeg;base64,'+base64.b64encode(own).decode()}
+        title=m['title'];style=style_of(m);key=(title,style);cache=self.__dict__.setdefault('_cover_cache',{})
+        if key not in cache:
             if len(cache)>=24:cache.pop(next(iter(cache)))
-            cache[title]='data:image/jpeg;base64,'+base64.b64encode(render_cover(title)).decode()
-        return {'id':id,'title':title,'image':cache[title]}
-    def start_pick_delivery(self,id):
+            cache[key]='data:image/jpeg;base64,'+base64.b64encode(render_cover(title,style=style)).decode()
+        return {'id':id,'title':title,'style':style,'image':cache[key]}
+    def start_pick_delivery(self,id,load=None,record=None,platforms=None):
+        """Отправка на подключённые площадки. load/record/platforms нужны «Личному»: его пост не материал,
+        он приходит в виде материала (PersonalPosts.as_material) и уходит только на отмеченные площадки."""
+        load=load or self.store.get;record=record or self.store.set_pick_delivery
         job=dict(id=uuid.uuid4().hex,material_id=id,task='deliver_pick',status='queued',message='Публикую',created_at=now(),error=None)
         self.store.reserve_job(id,job)
         def execute():
@@ -332,30 +425,47 @@ class Application:
             job['status']='running';self.store.job(job['id'],job)
             try:
                 client=self.accounts.client();cover={}
-                def cover_media(title):
+                def cover_media(m):
                     # One cover per job, hosted on the author's page; every platform gets the same picture.
+                    from .cover import style_of
+                    title=m['title'];style=style_of(m)
+                    if title not in cover and not title.strip() and not (m.get('pick') or {}).get('cover_file'):
+                        cover[title]=ValueError('Для Instagram нужна обложка: дайте посту заголовок')
                     if title not in cover:
                         page=next((a for a in client.accounts if a['platform']=='facebook' and a.get('verified')),None)
                         if not page:cover[title]=ValueError('Для обложки подключите Facebook-страницу')
                         else:
                             try:
                                 from .cover import render_cover,host_on_facebook_page,clean_title
-                                cover[title]={'kind':'image','url':host_on_facebook_page(page['target'],page['token'],render_cover(title)),'alt_text':clean_title(title)}
+                                from .series import cover_jpeg
+                                jpeg=cover_jpeg(self.store,m) or render_cover(title,style=style)
+                                cover[title]={'kind':'image','url':host_on_facebook_page(page['target'],page['token'],jpeg),'alt_text':clean_title(title)}
                             except Exception as e:cover[title]=e if isinstance(e,ValueError) else ValueError('Обложка не получилась')
                     return cover[title]
                 for account in self.pick_targets():
-                    platform=account['platform'];m=self.store.get(id)
+                    platform=account['platform']
+                    if platforms is not None and platform not in platforms:continue
+                    m=load(id)
                     done=(m['pick'].get('deliveries') or {}).get(platform,{})
+                    if done.get('status')=='published' and (done.get('comment') or {}).get('status')=='failed' and done.get('post_id'):
+                        # пост уже вышел, не дошёл только казахский комментарий: повторяем его одного
+                        record(id,platform,{**done,'comment':self._kk_comment(client,account,platform,done['post_id'],m,done['comment'].get('ids'))});continue
                     if done.get('status') in ('published','unknown'):continue   # never post twice
                     from .compose import compose,langs_of,LIMITS
-                    langs=langs_of(m,self.store.setting('publish_langs',['ru']));note=None
+                    langs=langs_of(m,self.store.setting('publish_langs',['ru']));note=None;kk_after=False
                     content,footer=compose(m,langs)
                     if langs!=['ru'] and len(content)+len(footer)+2>LIMITS.get(platform,63206):
-                        content,footer=compose(m,['ru']);note='Два языка не поместились в лимит площадки — ушёл русский'
-                    media=cover_media(m['title'])
+                        # Два языка не влезли. Instagram и Facebook: русский — постом, казахский — первым комментарием
+                        # (решение автора 13.12.2026). Telegram: как раньше, уходит русский.
+                        content,footer=compose(m,['ru'])
+                        if platform in ('instagram','facebook'):kk_after=True;note='Казахский текст — первым комментарием'
+                        else:note='Два языка не поместились в лимит площадки — ушёл русский'
+                    if m.get('no_ai_note'):footer=None   # свой пост автора из «Личного»: без строки об ИИ
+                    if not m['title'].strip():content=content.lstrip()
+                    media=cover_media(m)
                     if isinstance(media,Exception):
                         if platform=='instagram':
-                            self.store.set_pick_delivery(id,platform,{'status':'skipped' if 'подключите' in str(media) else 'failed','error':str(media)});continue
+                            record(id,platform,{'status':'skipped' if 'подключите' in str(media) else 'failed','error':str(media)});continue
                         media=None   # Telegram and Facebook still get the text
                     try:
                         result=client.create_post(account['id'],platform,content,media,footer=footer)
@@ -363,17 +473,69 @@ class Application:
                             if not (isinstance(result,dict) and result.get('pending')):break
                             _time.sleep(30);result=client.create_post(account['id'],platform,content,media,pending=result,footer=footer)
                         post_id=result.get('post_id') if isinstance(result,dict) else None
-                        self.store.set_pick_delivery(id,platform,{'status':'published' if post_id else 'unknown','post_id':post_id,'account':account.get('remote_name') or account['name'],'langs':['ru'] if note else langs,**({'note':note} if note else {})})
+                        entry={'status':'published' if post_id else 'unknown','post_id':post_id,'account':account.get('remote_name') or account['name'],'langs':langs,**({'note':note} if note else {})}
+                        if kk_after and post_id:
+                            record(id,platform,{**entry,'comment':{'status':'sending'}})
+                            entry['comment']=self._kk_comment(client,account,platform,post_id,m)
+                        elif kk_after:entry.update(langs=['ru'],note='Пост не подтверждён — казахский комментарий не отправлялся')
+                        if not kk_after and note:entry['langs']=['ru']
+                        record(id,platform,entry)
                     except DeliveryUnknown as e:
-                        self.store.set_pick_delivery(id,platform,{'status':'unknown','error':str(e)})
+                        record(id,platform,{'status':'unknown','error':str(e)})
                     except Exception as e:
-                        self.store.set_pick_delivery(id,platform,{'status':'failed','error':str(e) if isinstance(e,ValueError) else 'Площадка не ответила'})
+                        record(id,platform,{'status':'failed','error':str(e) if isinstance(e,ValueError) else 'Площадка не ответила'})
                 job.update(status='done',message='Готово')
             except Exception as e:
                 job.update(status='failed',error=str(e) if isinstance(e,ValueError) else 'Публикация прервана')
             self.store.job(job['id'],job)
         self.pick_executor.submit(execute)
         return job
+    def _kk_comment(self,client,account,platform,post_id,m,sent=None):
+        """Казахский текст комментарием к уже вышедшему посту. sent — части, ушедшие в прошлый раз: их не повторяем."""
+        from .compose import kk_comment
+        from .delivery import DeliveryUnknown
+        parts=kk_comment(m,platform,ai_note=not m.get('no_ai_note'));ids=list(sent or [])
+        if not parts:return {'status':'failed','error':'Нет казахского текста','ids':ids}
+        try:
+            for part in parts[len(ids):]:ids.append(client.add_comment(account['id'],platform,post_id,part))
+            return {'status':'published','ids':ids}
+        except DeliveryUnknown as e:return {'status':'unknown','error':str(e),'ids':ids}
+        except Exception as e:return {'status':'failed','error':str(e) if isinstance(e,ValueError) else 'Площадка не ответила','ids':ids}
+    def start_personal_translation(self,id):
+        """Казахский перевод поста «Личного» по русскому тексту: тот же переводчик и модель, что в «Подборке»."""
+        from .morning import MorningPicks
+        self.personal.get(id)
+        consent=self.schedule_consent()
+        provider,reviewer=self.model_pair('prepare',bool(consent),consent)
+        job=dict(id=uuid.uuid4().hex,material_id=id,task='translate_personal',status='queued',message='Обновляю перевод',created_at=now(),error=None)
+        self.store.reserve_job(id,job)
+        def execute():
+            job['status']='running';self.store.job(job['id'],job)
+            try:
+                service=MorningPicks(self.store,provider,reviewer,None)
+                for _ in range(3):
+                    post=self.personal.get(id);source=(post.get('title') or '',post['body'])
+                    langs=service.translate({'title':source[0],'body':source[1]})
+                    if not langs['kk_body']:raise ValueError('Перевод не получился: модель не ответила')
+                    try:self.personal.set_translation(id,source,langs['kk_title'] if source[0] else '',langs['kk_body']);break
+                    except Conflict:continue
+                job.update(status='done',message='Готово')
+            except Exception as e:
+                error=str(e) if isinstance(e,ValueError) else 'Перевод не обновился'
+                job.update(status='failed',error=error)
+                try:self.personal.set_translation_error(id,error)
+                except Exception:pass
+            self.store.job(job['id'],job)
+        self.pick_executor.submit(execute)
+        return job
+    def deliver_personal(self,id,platforms):
+        """«Опубликовать на площадках» из «Личного»: сразу, вне графика, только на отмеченные площадки."""
+        self.personal.get(id)
+        names={a['platform'] for a in self.pick_targets()}
+        if not isinstance(platforms,list) or not platforms or not all(isinstance(p,str) for p in platforms):raise ValueError('Отметьте, куда отправить пост')
+        missing=[p for p in platforms if p not in names]
+        if missing:raise ValueError('Площадка не подключена: '+', '.join(missing))
+        return self.start_pick_delivery(id,load=self.personal.as_material,record=self.personal.set_delivery,platforms=platforms)
     def dismiss_pick(self,id,revision):
         material=self.store.get(id)
         if not material.get('pick'):raise ValueError('Это не пост подборки')
@@ -426,7 +588,9 @@ class Application:
         view=self.translations.enrich([{'title':m['title'],'url':'material:'+m['id']}])[0]
         try:items=decisions.open_items(m)
         except Exception:items=[]
-        return {**m,**{k:view[k] for k in ('title_original','title_ru','translation_status')},'decision_items':items,'project':self.projects.is_project(m['id'])}
+        out={**m,**{k:view[k] for k in ('title_original','title_ru','translation_status')},'decision_items':items,'project':self.projects.is_project(m['id'])}
+        if m.get('pick'):out['reel']=self.reels.list_view('pick',m['id'])
+        return out
     def translation_model(self):
         # Automatic reading copies stay on this Mac; cloud profiles are never a fallback.
         with self.profiles.lock:
@@ -685,10 +849,48 @@ class Application:
             if path=='/api/plan/langs' and method=='POST':
                 from .compose import validate_langs
                 langs=validate_langs(data.get('langs'));self.store.set_setting('publish_langs',langs);return 200,{'langs':langs}
+            if parts[:2]==['api','reels']:
+                found=self.reels.route(method,parts,data)
+                if found:return found
+            if path=='/api/personal':
+                if method=='GET':
+                    targets=[{'platform':x['platform'],'name':x.get('remote_name') or x['name']} for x in self.pick_targets()]
+                    listed=self.personal.list(lambda pid:(self.store.active_job(pid) or {}).get('task'))
+                    self.reels.lists('personal',listed['drafts']+listed['published']+[p for b in listed['series'] for p in b['posts']])
+                    return 200,listed|{'targets':targets,'publish_langs':self.store.setting('publish_langs',['ru'])}
+                if method=='POST':return 200,self.personal.create(data.get('body',data.get('text')),data.get('title',''))
+            if len(parts)==4 and parts[:2]==['api','personal'] and method=='GET':
+                if parts[3]=='cover':return 200,self.personal.cover(parts[2])
+                if parts[3]=='attachment':return 200,self.personal.attachment(parts[2])
+                if parts[3]=='cover-params':return 200,self.personal.cover_params(parts[2])
+            if len(parts)==4 and parts[:2]==['api','personal'] and method=='POST':
+                revision=data.get('revision')
+                if parts[3]=='edit':
+                    if self.store.active_job(parts[2]):raise Conflict('Дождитесь, пока закончится перевод или отправка')
+                    post=self.personal.edit(parts[2],revision,data.get('fields'))
+                    if post.pop('needs_translation'):
+                        try:self.start_personal_translation(parts[2]);post['translation_started']=True
+                        except (ValueError,Conflict) as e:
+                            post=self.personal.set_translation_error(parts[2],str(e))|{'translation_error':str(e)}
+                    return 200,post
+                if parts[3]=='translate':
+                    if self.store.active_job(parts[2]):raise Conflict('Дождитесь, пока закончится текущее действие')
+                    return 202,self.start_personal_translation(parts[2])
+                if parts[3]=='langs':return 200,self.personal.set_langs(parts[2],data.get('langs'))
+                if parts[3]=='published':return 200,self.personal.mark_published(parts[2],revision,data.get('url'))
+                if parts[3]=='draft':return 200,self.personal.back_to_draft(parts[2],revision)
+                if parts[3]=='delete':return 200,self.personal.delete(parts[2],revision)
+                if parts[3]=='deliver':return 202,self.deliver_personal(parts[2],data.get('platforms'))
+                if parts[3]=='retry':
+                    self.personal.retry_delivery(parts[2],data.get('platform'));return 202,self.deliver_personal(parts[2],[data.get('platform')])
+                if parts[3]=='cover':return 200,self.personal.rebuild_cover(parts[2],data.get('changes'))
             if path=='/api/picks':
                 if method=='GET':return 200,self.picks_view()
                 if method=='POST':return 202,self.start_more_picks()
             if len(parts)==4 and parts[:2]==['api','picks'] and parts[3]=='cover' and method=='GET':return 200,self.pick_cover(parts[2])
+            if len(parts)==4 and parts[:2]==['api','picks'] and parts[3]=='attachment' and method=='GET':
+                from .series import attachment
+                return 200,attachment(self.store,self.store.get(parts[2]))
             if len(parts)==4 and parts[:2]==['api','picks'] and method=='POST':
                 revision=data.get('revision')
                 if parts[3]=='publish':return 200,self.publish_pick(parts[2],revision)
@@ -697,7 +899,12 @@ class Application:
                     from .compose import validate_langs
                     return 200,self.store.set_pick_langs(parts[2],validate_langs(data.get('langs')))
                 if parts[3]=='simpler':return 202,self.start_simpler(parts[2],revision)
+                if parts[3]=='rephrase':return 202,self.start_rephrase(parts[2],revision,data.get('mode'))
+                if parts[3]=='arguments':return 202,self.start_arguments(parts[2],revision,data.get('deep',False))
+                if parts[3]=='arguments-apply':return 200,self.apply_arguments(parts[2],revision)
                 if parts[3]=='dismiss':return 200,self.dismiss_pick(parts[2],revision)
+                if parts[3]=='cover':return 200,self.next_pick_cover(parts[2],revision)
+                if parts[3]=='translate':return 202,self.translate_pick(parts[2])
                 if parts[3]=='edit':return 200,self.edit_pick(parts[2],revision,data.get('lang','ru'),data.get('title'),data.get('body'))
             if path=='/api/daily':
                 if method=='POST':return 202,self.start_daily(data.get('allow_external',False),data.get('force',False),data.get('cloud_consent'))
@@ -735,7 +942,7 @@ class Application:
                     self.store.set_setting("model",values);self.store.set_setting("feeds",feeds)
                     if 'roles' in data:
                         roles=data['roles']
-                        if not isinstance(roles,dict) or set(roles)-{'prepare','review','search','screen'}:raise ValueError('Неверные роли моделей')
+                        if not isinstance(roles,dict) or set(roles)-{'prepare','review','search','screen','reels'}:raise ValueError('Неверные роли моделей')
                         for pid in roles.values():
                             if pid:self.profiles.get(pid)
                         self.store.set_setting('roles',roles)
@@ -816,7 +1023,7 @@ def make_handler(app):
             super().setup()
             self.connection.settimeout(30)
         def log_message(self,*args): pass
-        def send(self,status,content,content_type="application/json; charset=utf-8",cookie=None):
+        def send(self,status,content,content_type="application/json; charset=utf-8",cookie=None,extra=None):
             if not isinstance(content,bytes): content=json.dumps(content,ensure_ascii=False).encode()
             self.send_response(status)
             self.send_header("Content-Type",content_type)
@@ -825,7 +1032,8 @@ def make_handler(app):
             self.send_header("Referrer-Policy","no-referrer")
             self.send_header("Cache-Control","no-store")
             if cookie:self.send_header('Set-Cookie',cookie)
-            self.send_header("Content-Security-Policy","default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+            for k,v in (extra or {}).items():self.send_header(k,v)
+            self.send_header("Content-Security-Policy","default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'")
             self.end_headers();self.wfile.write(content)
         def handle_request(self):
             host=self.headers.get("Host","")
@@ -843,7 +1051,7 @@ def make_handler(app):
                     return self.send(404,{"error":"Файл не найден"})
                 ctype="text/javascript; charset=utf-8" if m.group(3)=="js" else "text/css; charset=utf-8"
                 return self.send(200,file.read_bytes(),ctype)
-            if self.command=="GET" and path in ("/","/app.js","/projects.js","/release.js","/decisions.js","/picks.js","/plan.js","/style.css"):
+            if self.command=="GET" and path in ("/","/app.js","/projects.js","/release.js","/decisions.js","/picks.js","/plan.js","/personal.js","/reels.js","/style.css"):
                 filename={" /":"index.html"}.get(" "+path) if path=="/" else path[1:]
                 file=STATIC/filename
                 if not file.exists(): return self.send(404,{"error":"Файл не найден"})
@@ -871,7 +1079,10 @@ def make_handler(app):
                 token=self.headers.get('X-Editorial-Session','')
                 if not token.isascii() or not hmac.compare_digest(token,app.auth_token):
                     return self.send(401,{'error':'Откройте редакцию через локальный ярлык «Открыть редакцию.command»'})
+            if self.command=='GET' and self.headers.get('Range'):data={'range':self.headers['Range']}
             status,result=app.dispatch(self.command,path,data)
+            from .reels.service import Served
+            if isinstance(result,Served):return self.send(status,result.body,result.ctype,extra=result.headers)
             self.send(status,result)
         do_GET=handle_request
         do_POST=handle_request

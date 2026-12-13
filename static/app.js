@@ -33,7 +33,7 @@ const stamp=s=>{const d=new Date(s);return Number.isNaN(+d)?'Дата не ус�
 const badge=m=>m.pick&&m.pick.published_at&&m.status==='approved'?'<span class="status approved">Опубликован</span>':'<span class="status '+esc(m.status)+'">'+esc(statuses[m.status]||'Неизвестное состояние')+'</span>';
 const safeLink=url=>{try{const u=new URL(url);return ['http:','https:'].includes(u.protocol)?u.href:'#';}catch{return '#';}};
 function modal(title,content,submit,label='Сохранить'){
-  ++dialogEpoch;clearTimeout(readerTimer);readerId=null;$('#modal').classList.remove('reader-dialog');
+  ++dialogEpoch;clearTimeout(readerTimer);readerId=null;$('#modal').classList.remove('reader-dialog');$('#cancel-modal').textContent='Отмена';
   $('#modal-content').innerHTML='<h2>'+esc(title)+'</h2>'+content+'<div id="modal-error" class="modal-error" hidden></div>';
   $('#submit-modal').textContent=label;$('#submit-modal').hidden=!submit;$('#submit-modal').disabled=false;
   const ownEpoch=dialogEpoch;$('#modal-form').onsubmit=async e=>{e.preventDefault();const button=$('#submit-modal');if(button.disabled)return;button.disabled=true;try{if(submit)await submit(new FormData(e.target));if(ownEpoch===dialogEpoch)$('#modal').close();}catch(error){if(ownEpoch===dialogEpoch){$('#modal-error').hidden=false;$('#modal-error').textContent=error.message;}else toast(error.message,true);}finally{if(ownEpoch===dialogEpoch)button.disabled=false;}};
@@ -113,7 +113,8 @@ function renderChrome(){
   $$('[data-history-restore-hunk],#history-restore-all').forEach(b=>{b.disabled=archived;});
   for(const id of ['title-input','angle-input','editor-category'])if($('#'+id))$('#'+id).disabled=locked;
   lockDecisions();if($('#job-stage'))$('#job-stage').textContent=jobForCurrent()?(state.job.message||''):'';
-  for(const id of ['prepare-button','check-button','human-check-button','save-button','discard-draft','load-other-draft'])if($('#'+id))$('#'+id).disabled=locked||r.saving;
+  if($('#pick-publish-button'))$('#pick-publish-button').disabled=locked||r.saving||m.status==='approved';
+  for(const id of ['prepare-button','check-button','human-check-button','rephrase-button','arguments-button','arguments-source','arguments-deep','save-button','discard-draft','load-other-draft'])if($('#'+id))$('#'+id).disabled=locked||r.saving;
   if($('#history-button'))$('#history-button').disabled=modelLocked||Boolean(r.loading)||r.saving;
   const reviewBase=window.WordEditor.getReviewBase(),texts=window.WordEditor.getTexts(),counts=window.WordEditor.reviewCounts();
   const pending=Object.entries(languages).filter(([code,l])=>reviewBase?.[l.field]!=null&&reviewBase[l.field]!==texts[l.field]).map(([code,l])=>l.label);
@@ -191,11 +192,12 @@ async function restoreDraft(r,selection,epoch){
   applyDraft(r,draft,{ack:!local,seen:!local});
 }
 async function selectMaterial(id){
+  if(typeof reelLeaveEdit==='function'&&!await reelLeaveEdit(id))return;
   if(!canLeave())return;capture();const previous=currentRecord();if(previous&&!previous.saving)void previous.saver?.flush();
   closeHistoryPanel();
   const selection=++state.selection,epoch=state.editEpoch,m=await api('/api/materials/'+id);
   if(selection!==state.selection||epoch!==state.editEpoch)return;
-  const r=recordFor(m);
+  const r=recordFor(m);if(m.pick)r.material.reel=m.reel;
   if(r.saved.revision!==m.revision){
     const conflict=recordDirty(r)?{base_revision:r.saved.revision,data:draftData(r),updated_at:new Date().toISOString(),extraChanges:Object.fromEntries(['sources','claims','notes'].filter(k=>!same(r.material[k],r.saved[k])).map(k=>[k,structuredClone(r.material[k])]))}:null;
     await r.saver?.cancel();if(selection!==state.selection||epoch!==state.editEpoch){makeSaver(r);return;}
@@ -207,25 +209,28 @@ async function selectMaterial(id){
 }
 function renderDocument(){
   let m=state.current;if(!m||!window.WordEditor||!window.WordDraft)return;
+  if(typeof reelCollect==='function')reelCollect();
   const r=recordFor(m);
   if(m!==r.material){r.saved=structuredClone(m);r.material=structuredClone(m);}
   state.current=r.material;m=r.material;
-  if(renderedMaterialId===m.id){withEditorQuiet(()=>{window.WordEditor.applyExternal(pick(m,['body','kk_body','en_body','review_base']));window.WordEditor.markSaved(r.saved);});setHeaderValues(m);renderChrome();renderEvidence();return;}
+  if(renderedMaterialId===m.id){withEditorQuiet(()=>{window.WordEditor.applyExternal(pick(m,['body','kk_body','en_body','review_base']));window.WordEditor.markSaved(r.saved);});setHeaderValues(m);renderChrome();renderEvidence();reelLibMount();reelLibPoll();reelMountVideo();return;}
   renderedMaterialId=m.id;if(m.report&&m.decision_items?.length)state.panel=true;
   const synthetic=m.sources.some(s=>s.provenance==='synthetic');
-  $('#document').innerHTML='<div class="editor-toolbar"><div>'+badge(m)+'<span class="revision-label">Версия '+m.revision+'</span></div><div class="toolbar-right"><button id="history-button">История</button><button id="evidence-button" aria-expanded="'+state.panel+'">Основания '+m.sources.length+'</button></div></div><div class="editor-main"><div id="archive-banner" class="archive-banner" role="status" hidden><span>Материал в архиве. Правка и публикация отключены.</span><button id="restore-button" type="button">Вернуть из архива</button></div>'+(synthetic?'<div class="synthetic">Учебный пример. Источник и обстоятельства вымышлены; материал показывает работу редакции.</div>':'')+
+  $('#document').innerHTML='<div class="editor-toolbar"><div>'+badge(m)+'<span class="revision-label">Версия '+m.revision+'</span></div><div class="toolbar-right"><button id="history-button">История</button><button id="evidence-button" aria-expanded="'+state.panel+'">Основания '+m.sources.length+'</button></div></div><div class="editor-main"><div id="library-reel"></div><div id="archive-banner" class="archive-banner" role="status" hidden><span>Материал в архиве. Правка и публикация отключены.</span><button id="restore-button" type="button">Вернуть из архива</button></div>'+(synthetic?'<div class="synthetic">Учебный пример. Источник и обстоятельства вымышлены; материал показывает работу редакции.</div>':'')+
     '<select id="editor-category" class="category-select" aria-label="Направление материала">'+Object.entries(categories).map(([k,v])=>'<option value="'+k+'" '+(k===m.category?'selected':'')+'>'+v+'</option>').join('')+'</select>'+
     (materialTitle(m)!==m.title?'<h2 class="translated-material-title">'+esc(materialTitle(m))+'</h2><small class="field-help">Название оригинала</small>':'')+'<textarea id="title-input" class="title-input" aria-label="Заголовок" placeholder="Заголовок материала" rows="2">'+esc(m.title)+'</textarea>'+
     '<textarea id="angle-input" class="angle-input" aria-label="Авторский угол" placeholder="Какой вопрос раскрываем и почему он важен читателю?">'+esc(m.angle)+'</textarea>'+
     '<div class="language-tabs">'+Object.entries(languages).map(([code,l])=>'<button data-lang="'+code+'" aria-pressed="'+(state.lang===code)+'" class="'+(state.lang===code?'active':'')+'">'+l.label+'</button>').join('')+'<small id="word-count"></small></div><div id="body-editor"></div>'+
     '<div class="editor-footer"><span id="save-state" class="save-state"></span><button id="retry-draft" hidden>Повторить загрузку черновика</button><button id="discard-draft" hidden>Выбросить черновик</button><button id="load-other-draft" hidden>Загрузить из другого окна</button><button id="save-button" class="primary">Сохранить</button></div>'+
-    '<div class="draft-actions"><button id="prepare-button">'+(m.project?(m.body.trim()?'Подготовить проект заново':'Подготовить проект'):'Подготовить и проверить')+'</button><button id="check-button">Проверить моделью</button><button id="human-check-button">Я проверил основания</button><button id="read-translation-button">Оригинал и русский перевод</button></div><p id="job-stage" class="job-stage" role="status" aria-live="polite"></p>'+
-    '<div class="review-strip"><button id="material-variants" class="text-button">Версии для публикации</button><h3>Решение автора</h3><div class="review-buttons"><button data-review="approve" class="primary">Одобрить текст</button><button data-review="revise">На доработку</button><button data-review="defer">Отложить</button><button data-review="reject" class="danger">Отклонить</button><button id="export-button">Скачать Markdown</button><button id="archive-button">Убрать из библиотеки</button></div><p class="field-help">Одобряется сохранённая версия. После изменения текста или источников потребуется новая проверка.</p></div></div>';
+    (m.pick?'<div class="draft-actions"><span id="rephrase-group" class="pick-rephrase"><button id="rephrase-button">Переформулировать</button></span><span id="arguments-group" class="pick-rephrase"><button id="arguments-button">Проверить доводы</button></span><button id="read-translation-button">Источник</button></div><p id="job-stage" class="job-stage" role="status" aria-live="polite"></p><div id="editor-args" hidden></div>':
+    '<div class="draft-actions"><button id="prepare-button">'+(m.project?(m.body.trim()?'Подготовить проект заново':'Подготовить проект'):'Подготовить и проверить')+'</button><button id="check-button">Проверить моделью</button><button id="human-check-button">Я проверил основания</button><button id="read-translation-button">Оригинал и русский перевод</button></div><p id="job-stage" class="job-stage" role="status" aria-live="polite"></p>')+
+    (m.pick?'<div class="review-strip"><h3>Решение автора</h3><div class="review-buttons"><button id="pick-publish-button" class="primary">'+(m.status==='approved'?'Опубликовано':'Опубликовать')+'</button><button data-review="defer">Отложить</button><button id="archive-button">В архив</button><details class="more-menu"><summary>Ещё</summary><button id="export-button">Скачать Markdown</button><button id="material-variants">Версии для публикации</button></details></div></div></div>':
+    '<div class="review-strip"><button id="material-variants" class="text-button">Версии для публикации</button><h3>Решение автора</h3><div class="review-buttons"><button data-review="approve" class="primary">Одобрить текст</button><button data-review="revise">На доработку</button><button data-review="defer">Отложить</button><button data-review="reject" class="danger">Отклонить</button><button id="export-button">Скачать Markdown</button><button id="archive-button">Убрать из библиотеки</button></div><p class="field-help">Одобряется сохранённая версия. После изменения текста или источников потребуется новая проверка.</p></div></div>');
   withEditorQuiet(()=>{window.WordEditor.mount($('#body-editor'),{onChange:()=>{markDirty();wordCount();},onReviewUpdate:renderChrome});window.WordEditor.open(r.saved,state.lang);window.WordEditor.applyExternal(pick(r.material,['body','kk_body','en_body','review_base']));window.WordEditor.markSaved(r.saved);});
   if(!r.saver)makeSaver(r);
   $('#title-input').addEventListener('input',()=>{markDirty();sizeTitle();});$('#angle-input').addEventListener('input',markDirty);$('#editor-category').addEventListener('change',markDirty);
   $('#read-translation-button').onclick=readMaterialTranslation;
-  sizeTitle();renderChrome();renderEvidence();
+  sizeTitle();renderChrome();renderEvidence();if(m.pick)renderEditorArgs(m);reelLibMount();reelLibPoll();reelMountVideo();
 }
 async function setArchived(archived){
   capture();const r=currentRecord();if(!r)return;
@@ -330,7 +335,9 @@ function claimDialog(index=null){
   if(index!==null)$('#delete-claim').onclick=async()=>{state.current.claims.splice(index,1);markDirty();try{await save();$('#modal').close();}catch(e){toast(e.message,true);}};
 }
 function cloudTargets(config,task='prepare'){
-  const ids=task==='prepare'||task==='research'?[config.roles.prepare,config.roles.review||config.roles.prepare,config.roles.search||config.roles.prepare]:[config.roles.review||config.roles.prepare];
+  const all=[config.roles.prepare,config.roles.review||config.roles.prepare,config.roles.search||config.roles.prepare];
+  // Разрешение расписания покрывает и сценарии роликов (роль «reels», без неё — роль подготовки).
+  const ids=task==='schedule'?[...all,config.roles.reels||config.roles.prepare]:task==='prepare'||task==='research'?all:[config.roles.review||config.roles.prepare];
   const targets=[];
   for(const id of ids){
     const p=(config.providers||[]).find(p=>p.id===id);
@@ -356,7 +363,7 @@ async function adoptFresh(materialId,given){
   const fresh=given||await api('/api/materials/'+materialId),r=recordFor(fresh);
   await r.saver?.cancel();r.saved=structuredClone(fresh);r.material=structuredClone(fresh);r.draftState=null;r.restoredAt=null;makeSaver(r);
   state.job=null;
-  if(state.current?.id===fresh.id){state.current=r.material;withEditorQuiet(()=>{window.WordEditor.applyExternal(pick(fresh,['body','kk_body','en_body','review_base']));window.WordEditor.markSaved(fresh);});setHeaderValues(fresh);renderChrome();state.panel=true;renderEvidence();}
+  if(state.current?.id===fresh.id){state.current=r.material;withEditorQuiet(()=>{window.WordEditor.applyExternal(pick(fresh,['body','kk_body','en_body','review_base']));window.WordEditor.markSaved(fresh);});setHeaderValues(fresh);renderChrome();if(fresh.pick)renderEditorArgs(fresh);else{state.panel=true;renderEvidence();}}
   await refresh();return fresh;
 }
 async function pollJob(){
@@ -365,7 +372,7 @@ async function pollJob(){
     const job=await api('/api/jobs/'+id);if(state.job?.id!==id){jobFails=0;return;}jobFails=0;
     if(['done','failed'].includes(job.status)){
       const fresh=await adoptFresh(job.material_id);
-      if(job.status==='failed')toast(job.error,true);else toast(fresh.status==='ready_for_review'?'Материал готов к вашему решению':'Проверка завершена. Посмотрите замечания.');
+      if(job.status==='failed')toast(job.error,true);else if(['rephrase','arguments'].includes(job.task))toast(job.task==='arguments'?'Доводы проверены':'Текст переформулирован');else toast(fresh.status==='ready_for_review'?'Материал готов к вашему решению':'Проверка завершена. Посмотрите замечания.');
     }else{state.job.message=job.message||'';renderChrome();setTimeout(pollJob,1500);}
   }catch(error){
     if(state.job?.id!==id){jobFails=0;return;}
@@ -376,6 +383,20 @@ async function pollJob(){
     }
     jobFails=0;state.job=null;renderChrome();toast(error.message,true);
   }
+}
+async function sha256hex(text){const d=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text));return [...new Uint8Array(d)].map(b=>b.toString(16).padStart(2,'0')).join('');}
+async function renderEditorArgs(m){
+  const box=$('#editor-args');if(!box)return;const a=m.pick?.arguments;
+  if(!a||!a.items||state.argsHidden===m.id+':'+a.checked_at){box.hidden=true;return;}
+  if(await sha256hex(m.body)!==a.body_sha||!$('#editor-args')){box.hidden=true;return;}
+  box.hidden=false;box.className='';box.innerHTML=window.argsPanelHtml(a,'id="args-apply-button"','id="args-hide-button"');
+}
+async function startPickJob(path,extra={}){
+  if(state.job){toast('Дождитесь текущего этапа',true);return;}
+  const m=await save();ensureCurrent(m);
+  state.job={material_id:m.id,status:'queued'};renderChrome();
+  try{state.job=await api('/api/picks/'+encodeURIComponent(m.id)+'/'+path,'POST',{revision:m.revision,...extra});renderChrome();pollJob();}
+  catch(error){state.job=null;renderChrome();throw error;}
 }
 async function resolveDecision(item,action){
   if(state.job||state.resolving){toast('Дождитесь текущего этапа',true);return;}
@@ -481,13 +502,13 @@ async function showView(view,force=false){
   if(view==='policy')view='operations';
   state.view=view;const navView=tab?'settings':view;
   $$('[data-view]').forEach(b=>b.classList.toggle('active',b.dataset.view===navView));
-  $('#view-name').textContent={picks:'Подборка',library:'Библиотека',projects:'Проекты',publishing:'Публикации',settings:'Настройки',operations:'Настройки',research:'Настройки'}[view];
+  $('#view-name').textContent={picks:'Подборка',personal:'Личное',library:'Библиотека',projects:'Проекты',publishing:'Публикации',settings:'Настройки',operations:'Настройки',research:'Настройки'}[view];
   $('#settings-tabs').hidden=!tab;$$('[data-tab-view]').forEach(b=>b.classList.toggle('active',b.dataset.tabView===tab));
   $('#operations-view').classList.toggle('only-policy',tab==='policy');$('#operations-view').classList.toggle('no-policy',tab==='operations');
   $('#workspace').hidden=view!=='library';$('#research-view').hidden=view!=='research';$('#settings-view').hidden=view!=='settings';
-  for(const name of ['overview','operations','projects','picks'])$('#'+name+'-view').hidden=view!==name;
+  for(const name of ['overview','operations','projects','picks','personal'])$('#'+name+'-view').hidden=view!==name;
   $('#publishing-view').hidden=$('#publishing-balance').hidden=view!=='publishing';
-  if(view==='picks')await renderPicks();else if(view==='projects')await renderProjects();else if(view==='publishing'){await renderPlan();await renderPublishingBalance();}else if(view==='operations')await renderOperations();else if(view==='settings')await renderSettings();else if(view==='research')await renderResearch();else{renderList();const first=(state.visible||[])[0];if(state.current&&!(state.visible||[]).some(m=>m.id===state.current.id)&&!state.dirty)state.current=null;if(!state.current&&first)await selectMaterial(first.id);}
+  if(view==='picks')await renderPicks();else if(view==='personal')await renderPersonal();else if(view==='projects')await renderProjects();else if(view==='publishing'){await renderPlan();await renderPublishingBalance();}else if(view==='operations')await renderOperations();else if(view==='settings')await renderSettings();else if(view==='research')await renderResearch();else{renderList();const first=(state.visible||[])[0];if(state.current&&!(state.visible||[]).some(m=>m.id===state.current.id)&&!state.dirty)state.current=null;if(!state.current&&first)await selectMaterial(first.id);}
 }
 async function renderPublishingBalance(){
   const d=await api('/api/dashboard');if(state.view!=='publishing')return;
@@ -497,12 +518,12 @@ async function renderSettings(){
   state.config=await api('/api/config');const c=state.config,profiles=c.providers||[];
   const options='<option value="">Не выбрана</option>'+profiles.map(p=>'<option value="'+esc(p.id)+'">'+esc(p.name)+(p.kind==='cloud'?' (облако)':' (локально)')+'</option>').join('');
   const screenOptions='<option value="">Не отбирать</option>'+options.slice(options.indexOf('</option>')+9);
-  $('#settings-view').innerHTML='<h1>Модели и источники</h1><p>Для подготовки и проверки можно выбрать разные модели. Перед передачей материала в облако редакция запросит ваше разрешение.</p><div class="provider-heading"><h2>Подключения</h2><button id="add-provider" class="primary">Добавить модель</button></div><p class="field-help">Ключи сохраняются в связке ключей macOS. В базе материалов и экспорте их нет. Сохранённый ключ не показывается повторно.</p><div class="provider-list">'+(profiles.length?profiles.map(p=>'<article class="provider-row"><div><strong>'+esc(p.name)+'</strong><small>'+esc(p.kind==='cloud'?'Облачная модель':'Локальная модель')+' · '+esc(p.model||'Модель не указана')+'</small><small>'+esc(p.base_url||'Адрес API ещё не указан')+'</small><small>'+esc(p.key_present?'Ключ сохранён в macOS':'Ключ не задан')+'</small></div><button data-edit-provider="'+esc(p.id)+'">Изменить</button></article>').join(''):'<p class="field-help">Добавьте локальную модель или облачный API.</p>')+'</div><form id="settings-form" class="settings-form"><h2>Кто готовит и проверяет</h2><label for="prepare-provider">Подготовка публикации</label><select id="prepare-provider" name="prepare">'+options+'</select><label for="review-provider">Проверка публикации</label><select id="review-provider" name="review">'+options+'</select><label for="search-provider">Поиск в интернете, выбор источников и тем</label><select id="search-provider" name="search">'+options+'</select><p class="field-help">Если модель поиска не выбрана, ищет модель подготовки.</p><label for="screen-provider">Отбор тем в «Поиске тем»</label><select id="screen-provider" name="screen">'+screenOptions+'</select><p class="field-help">Модель читает заголовки новых тем и названия источников и откладывает не ваши темы в «Отсеяно моделью». Выбор облачной модели разрешает отправлять ей заголовки в фоне. Достаточно Claude Haiku.</p><p class="field-help">Запросы выполняются последовательно. Выбор профиля не запускает и не скачивает модель.</p><label for="feeds">Источники: RSS / Atom и новостные страницы</label><textarea id="feeds" name="feeds" placeholder="Один адрес источника на строку">'+esc(c.feeds.join('\n'))+'</textarea><p class="field-help">Каталог обновляется автоматически. Можно вставлять адреса, маркированные списки и ссылки Markdown; подробные статусы — в «Поиске тем».</p><button type="submit" class="primary">Сохранить настройки</button></form>';
-  $('#settings-view').insertAdjacentHTML('beforeend','<div class="operations-link"><h2>Расписание и распространение</h2><p>Время подготовки, редакционные правила и прямые подключения площадок.</p><button id="open-operations">Настроить работу редакции</button></div>');$('#open-operations').onclick=()=>showView('operations');
-  $('#prepare-provider').value=c.roles.prepare||'';$('#review-provider').value=c.roles.review||'';$('#search-provider').value=c.roles.search||'';$('#screen-provider').value=c.roles.screen||'';
+  $('#settings-view').innerHTML='<h1>Модели и источники</h1><p>Для подготовки и проверки можно выбрать разные модели. Перед передачей материала в облако редакция запросит ваше разрешение.</p><div class="provider-heading"><h2>Подключения</h2><button id="add-provider" class="primary">Добавить модель</button></div><p class="field-help">Ключи сохраняются в связке ключей macOS. В базе материалов и экспорте их нет. Сохранённый ключ не показывается повторно.</p><div class="provider-list">'+(profiles.length?profiles.map(p=>'<article class="provider-row"><div><strong>'+esc(p.name)+'</strong><small>'+esc(p.kind==='cloud'?'Облачная модель':'Локальная модель')+' · '+esc(p.model||'Модель не указана')+'</small><small>'+esc(p.base_url||'Адрес API ещё не указан')+'</small><small>'+esc(p.key_present?'Ключ сохранён в macOS':'Ключ не задан')+'</small></div><button data-edit-provider="'+esc(p.id)+'">Изменить</button></article>').join(''):'<p class="field-help">Добавьте локальную модель или облачный API.</p>')+'</div><form id="settings-form" class="settings-form"><h2>Кто готовит и проверяет</h2><label for="prepare-provider">Подготовка публикации</label><select id="prepare-provider" name="prepare">'+options+'</select><label for="review-provider">Проверка публикации</label><select id="review-provider" name="review">'+options+'</select><label for="search-provider">Поиск в интернете, выбор источников и тем</label><select id="search-provider" name="search">'+options+'</select><p class="field-help">Если модель поиска не выбрана, ищет модель подготовки.</p><label for="screen-provider">Отбор тем в «Поиске тем»</label><select id="screen-provider" name="screen">'+screenOptions+'</select><p class="field-help">Модель читает заголовки новых тем и названия источников и откладывает не ваши темы в «Отсеяно моделью». Выбор облачной модели разрешает отправлять ей заголовки в фоне. Достаточно Claude Haiku.</p><label for="reels-provider">Модель для Reels</label><select id="reels-provider" name="reels">'+options+'</select><p class="field-help">Пишет сценарии коротких роликов. Если не выбрана, пишет модель подготовки.</p><p class="field-help">Запросы выполняются последовательно. Выбор профиля не запускает и не скачивает модель.</p><label for="feeds">Источники: RSS / Atom и новостные страницы</label><textarea id="feeds" name="feeds" placeholder="Один адрес источника на строку">'+esc(c.feeds.join('\n'))+'</textarea><p class="field-help">Каталог обновляется автоматически. Можно вставлять адреса, маркированные списки и ссылки Markdown; подробные статусы — в «Поиске тем».</p><button type="submit" class="primary">Сохранить настройки</button></form>';
+  $('#settings-view').insertAdjacentHTML('beforeend','<div class="operations-link"><h2>Расписание и распространение</h2><p>Время подготовки, редакционные правила и прямые подключения площадок.</p><button id="open-operations">Настроить работу редакции</button></div>');$('#open-operations').onclick=()=>showView('operations');if(typeof reelVoiceSettings==='function')reelVoiceSettings();
+  $('#prepare-provider').value=c.roles.prepare||'';$('#review-provider').value=c.roles.review||'';$('#search-provider').value=c.roles.search||'';$('#screen-provider').value=c.roles.screen||'';$('#reels-provider').value=c.roles.reels||'';
   $('#add-provider').onclick=()=>providerDialog();
   $$('[data-edit-provider]').forEach(b=>b.onclick=()=>providerDialog(profiles.find(p=>p.id===b.dataset.editProvider)));
-  $('#settings-form').onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target);try{await api('/api/config','POST',{roles:{prepare:f.get('prepare'),review:f.get('review'),search:f.get('search'),screen:f.get('screen')},feeds:f.get('feeds').split('\n').map(s=>s.trim()).filter(Boolean)});toast('Настройки сохранены');}catch(error){toast(error.message,true);}};
+  $('#settings-form').onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target);try{await api('/api/config','POST',{roles:{prepare:f.get('prepare'),review:f.get('review'),search:f.get('search'),screen:f.get('screen'),reels:f.get('reels')},feeds:f.get('feeds').split('\n').map(s=>s.trim()).filter(Boolean)});toast('Настройки сохранены');}catch(error){toast(error.message,true);}};
 }
 function providerDialog(profile=null){
   const p=profile||{name:'',kind:'cloud',base_url:'',model:'',key_present:false,web_search:'responses'};
@@ -516,7 +537,7 @@ function providerDialog(profile=null){
   $('#provider-model').insertAdjacentHTML('afterend','<label class="runtime-choice"><input type="checkbox" name="local_runtime" '+(p.local_runtime?'checked':'')+'>Поднимать локальную модель штатным запуском на время задания</label><p class="field-help">Только для существующего локального API: oMLX (Qwen4) на порту 8004 или Flash-Next на порту 8002. Сохраняются защита памяти и проверка занятости; новые модели не скачиваются.</p>');
   if(p.key_present)$('#remove-provider-key').onclick=async()=>{if(!confirm('Удалить ключ этого подключения из связки ключей macOS?'))return;try{const draft=new FormData($('#settings-form'));await api('/api/providers/'+p.id+'/key','DELETE',{});$('#modal').close();await renderSettings();restoreSettingsDraft(draft);toast('Ключ удалён');}catch(e){toast(e.message,true);}};
 }
-function restoreSettingsDraft(draft){for(const key of ['prepare','review','search','screen','feeds']){const field=$('#settings-form [name="'+key+'"]');if(field)field.value=draft.get(key)||'';}}
+function restoreSettingsDraft(draft){for(const key of ['prepare','review','search','screen','reels','feeds']){const field=$('#settings-form [name="'+key+'"]');if(field)field.value=draft.get(key)||'';}}
 function renderDailyPanel(job){
   const panel=$('#daily-panel');if(!panel)return;
   const active=['queued','running'].includes(job.status);
@@ -622,6 +643,7 @@ document.addEventListener('click',async e=>{
     else if(b.dataset.view)await showView(b.dataset.view);
     else if(b.dataset.tabView)await showView(b.dataset.tabView);
     else if(b.dataset.lang){capture();state.lang=b.dataset.lang;window.WordEditor.switchLanguage(state.lang);renderChrome();if(historyPanel)selectHistoryVersion(historyPanel,historyPanel.selected);}
+    else if(b.dataset.rephraseMode){await startPickJob('rephrase',{mode:b.dataset.rephraseMode});toast('Переформулирую…');}
     else if(b.dataset.review)await review(b.dataset.review);
     else if(b.dataset.decisionBulk)await resolveDecision('all_opinions','opinion');
     else if(b.dataset.decisionItem)await resolveDecision(b.dataset.decisionItem,b.dataset.decisionAction);
@@ -641,6 +663,15 @@ document.addEventListener('click',async e=>{
       case 'close-evidence':state.panel=false;renderEvidence();break;
       case 'add-source':sourceDialog();break;
       case 'add-claim':claimDialog();break;
+      case 'rephrase-button':$('#rephrase-group').innerHTML=[['simpler','Проще'],['other','Другой манерой']].map(([k,v])=>'<button data-rephrase-mode="'+k+'">'+v+'</button>').join('')+'<button id="rephrase-close" aria-label="Закрыть">✕</button>';break;
+      case 'rephrase-close':$('#rephrase-group').innerHTML='<button id="rephrase-button">Переформулировать</button>';break;
+      case 'arguments-button':$('#arguments-group').innerHTML='<button id="arguments-source">По источнику</button><button id="arguments-deep">Расследовать</button><button id="arguments-close" aria-label="Закрыть">✕</button>';break;
+      case 'arguments-close':$('#arguments-group').innerHTML='<button id="arguments-button">Проверить доводы</button>';break;
+      case 'arguments-source':await startPickJob('arguments');toast('Проверяю доводы…');break;
+      case 'arguments-deep':await startPickJob('arguments',{deep:true});toast('Расследую: два прохода поиска, обычно 2–5 минут');break;
+      case 'args-hide-button':{const a=state.current?.pick?.arguments;state.argsHidden=state.current.id+':'+a?.checked_at;$('#editor-args').hidden=true;break;}
+      case 'args-apply-button':{if(state.job){toast('Дождитесь текущего этапа',true);break;}const m=await save();ensureCurrent(m);const fresh=await api('/api/picks/'+encodeURIComponent(m.id)+'/arguments-apply','POST',{revision:m.revision});await adoptFresh(fresh.id);toast('Исправлено. Перевод обновляется.');break;}
+      case 'pick-publish-button':{const m=await save();ensureCurrent(m);await api('/api/picks/'+encodeURIComponent(m.id)+'/publish','POST',{revision:m.revision});await adoptFresh(m.id);renderDocument();toast('Опубликовано');break;}
       case 'prepare-button':await startJob('prepare');break;
       case 'check-button':await startJob('check');break;
       case 'human-check-button':modal('Подтвердить авторскую проверку','<p>Подтвердите, что вы прочитали источники, проверили их актуальность, полноту списка утверждений, обоснованность выводов и согласованность русского, казахского и английского текстов, включая юридическую терминологию.</p><p>Приложение дополнительно сверит наличие цитат и обеих редакций при сравнении. Это действие не публикует материал.</p>',()=>startJob('human_check'),'Я проверил');break;

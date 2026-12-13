@@ -76,7 +76,7 @@ class PinnedHTTPS(http.client.HTTPSConnection):
         raw=socket.create_connection((self.public_ip,self.port),timeout=self.timeout)
         self.sock=self._context.wrap_socket(raw,server_hostname=self.host)
 
-def fetch_public(url, redirects=0):
+def fetch_public(url, redirects=0, headers=None):
     if redirects>4: raise ValueError("Слишком много перенаправлений источника")
     p,ip=validate_public_url(url)
     port=p.port or (443 if p.scheme=="https" else 80)
@@ -84,23 +84,24 @@ def fetch_public(url, redirects=0):
     try:
         path=urlunsplit(("", "", p.path or "/", p.query, ""))
         with request_deadline(connection,20) as attach:
-            connection.request("GET",path,headers={"Host":p.hostname,"User-Agent":"EditorialStudio/0.1 (source research)","Accept-Encoding":"identity"})
+            connection.request("GET",path,headers={"Host":p.hostname,"User-Agent":"EditorialStudio/0.1 (source research)","Accept-Encoding":"identity",**(headers or {})})
             response=connection.getresponse();attach(response)
             raw=response.read(MAX_BYTES+1)
         if response.status in (301,302,303,307,308):
             target=response.getheader("Location")
             if not target: raise ValueError("Пустое перенаправление")
-            return fetch_public(urljoin(url,target),redirects+1)
+            return fetch_public(urljoin(url,target),redirects+1,headers)
         if response.status!=200: raise ValueError("Источник вернул HTTP "+str(response.status))
         if len(raw)>MAX_BYTES: raise ValueError("Источник больше 2 МБ. Добавьте нужный фрагмент вручную.")
         raw=decode_body(raw,response.getheader('Content-Encoding','identity').lower())
         content_type=response.getheader("Content-Type","text/plain")
         charset=re.search(r"charset=([\w-]+)",content_type)
         encoding=charset.group(1) if charset else "utf-8"
-        if "pdf" in content_type.lower():return {"url":url,"content_type":content_type,"text":"","raw":raw}
+        cookies=[c.split(";",1)[0] for c in (response.msg.get_all("Set-Cookie") or [])]
+        if "pdf" in content_type.lower() or "officedocument" in content_type.lower():return {"url":url,"content_type":content_type,"text":"","raw":raw,"cookies":cookies}
         try: text=raw.decode(encoding,errors="replace")
         except LookupError: text=raw.decode("utf-8",errors="replace")
-        return {"url":url,"content_type":content_type,"text":text}
+        return {"url":url,"content_type":content_type,"text":text,"cookies":cookies}
     finally: connection.close()
 
 class TextReader(HTMLParser):
@@ -231,6 +232,11 @@ def pdf_text(raw):
     return text
 
 def read_source(url, prefer_article=False):
+    from . import lawmakers
+    special=lawmakers.read_page(url)
+    if special:
+        return dict(id=uuid.uuid4().hex,url=special["url"],title=special["title"],text=special["text"],links=[],read_status="read",provenance="direct",
+                    authority="official",fetched_at=datetime.now(timezone.utc).isoformat(),published_at=special.get("published_at"))
     result=fetch_public(url)
     if "html" in result["content_type"]:
         parsed=extract_html(result["text"])

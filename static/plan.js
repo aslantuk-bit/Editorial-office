@@ -11,14 +11,22 @@ function planShift(iso,days){const d=new Date(iso+'T00:00:00');d.setDate(d.getDa
 function planNowLocal(){const d=new Date();return {date:planShift(d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'),0),time:String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')};}
 function planColor(c){return planCatColors[c]||planCatColors.other;}
 
+function planReel(c){
+  const names={planned:'Запланирован',waiting_date:'Ждёт новой даты',failed:'Не вышел',published:'Вышел'};
+  const warn=c.conflict||c.state==='waiting_date'?'<span class="plan-badge miss" title="В этот день уже выходит пост">Тот же день, что пост</span>':'';
+  return '<article class="plan-card reel '+esc(c.state)+'" data-plan-reel="'+esc(c.owner_kind+':'+c.id)+'"><div class="plan-card-top"><span class="plan-time-fixed">'+esc(c.at.slice(11,16))+'</span><span class="plan-cat">🎬 Reels</span><span class="plan-badge '+(c.state==='published'?'ok':c.state==='planned'?'plan':'miss')+'">'+esc(names[c.state]||c.state)+'</span>'+warn+'</div>'
+    +'<div class="plan-title">🎬 '+esc(c.title)+'</div>'+(c.state==='failed'&&c.error?'<div class="plan-meta">'+esc(c.error)+'</div>':'')+'</article>';
+}
 function planCard(c,where){
+  if(c.kind==='reel')return planReel(c);
   const color=planColor(c.category),state=c.state||'waiting';
   const deliveries=Object.entries(c.deliveries||{});
   const marks={published:'✓',failed:'✕',unknown:'?',skipped:'–'};
   const chips=state==='published'?'<div class="plan-chips">'+(c.delivering?'<span class="plan-chip busy">отправляю…</span>':'')+deliveries.map(([k,d])=>'<span class="plan-chip '+esc(d.status)+'" title="'+esc(d.error||'')+'">'+esc(planPlatforms[k]?.icon||k)+' '+(marks[d.status]||'')+'</span>').join('')+'</div>':'';
   const time=where==='day'?(state==='planned'?'<input type="time" class="plan-time" value="'+esc(c.at.slice(11,16))+'" data-plan-retime="'+esc(c.id)+'" data-plan-date="'+esc(c.at.slice(0,10))+'" aria-label="Время публикации">':'<span class="plan-time-fixed">'+esc(c.at.slice(11,16))+'</span>'):'';
-  const badge=state==='published'?'<span class="plan-badge ok">Вышел</span>':state==='missed'||c.missed_at?'<span class="plan-badge miss">Пропущено'+(c.missed_at?' '+esc(planWhen(c.missed_at)):'')+'</span>':state==='planned'?'<span class="plan-badge plan">По плану</span>':'';
-  const actions=state==='planned'?'<div class="plan-card-actions"><button type="button" data-plan-now="'+esc(c.id)+'" title="Опубликовать сейчас">▶ Сейчас</button><button type="button" data-plan-unplan="'+esc(c.id)+'" title="Вернуть в очередь" aria-label="Вернуть в очередь">↩</button></div>':'';
+  const sent=deliveries.filter(([,d])=>d.status==='published').length,failed=deliveries.filter(([,d])=>d.status==='failed').length;
+  const badge=state==='published'?(c.delivering?'<span class="plan-badge plan">Отправляю</span>':failed&&!sent?'<span class="plan-badge miss" title="Ни одна площадка не приняла пост">Не вышел</span>':failed?'<span class="plan-badge part">Вышел частично</span>':'<span class="plan-badge ok">Вышел</span>'):state==='missed'||c.missed_at?'<span class="plan-badge miss">Пропущено'+(c.missed_at?' '+esc(planWhen(c.missed_at)):'')+'</span>':state==='planned'?'<span class="plan-badge plan">По плану</span>':'';
+  const actions=state==='published'&&failed&&!c.delivering?'<div class="plan-card-actions"><button type="button" data-plan-resend="'+esc(c.id)+'" data-plan-rev="'+esc(c.revision)+'" title="Отправить на площадки, где не вышел">↻ Отправить снова</button></div>':state==='planned'?'<div class="plan-card-actions"><button type="button" data-plan-now="'+esc(c.id)+'" title="Опубликовать сейчас">▶ Сейчас</button><button type="button" data-plan-unplan="'+esc(c.id)+'" title="Вернуть в очередь" aria-label="Вернуть в очередь">↩</button></div>':'';
   const open=planState.open===c.id?'<div class="plan-preview">'+esc(c.body)+(c.chars>400?'…':'')+'</div>':'';
   return '<article class="plan-card '+esc(state)+'" style="--cat:'+color+'" '+(state==='published'?'':'draggable="true" ')+'data-plan-card="'+esc(c.id)+'">'
     +'<div class="plan-card-top">'+time+'<span class="plan-cat">'+esc(categories[c.category]||'Пост')+'</span>'+badge+'</div>'
@@ -72,7 +80,7 @@ async function renderPlan(){
   planState.timer=setTimeout(()=>{if(state.view==='publishing'&&$('#publishing-view').classList.contains('plan-mode')&&!document.querySelector('.plan-card.dragging')&&!document.activeElement?.matches?.('.plan-time,.plan-slot-add input'))renderPlan();},busy?5000:30000);
 }
 async function planMove(id,at){
-  try{await api('/api/picks/'+encodeURIComponent(id)+'/plan','POST',{at});toast(at?'Запланировано: '+planWhen(at):'Пост вернулся в очередь');}catch(e){toast(e.message,true);}
+  try{const got=await api('/api/picks/'+encodeURIComponent(id)+'/plan','POST',{at});toast(got&&got.reel_same_day?(got.reel_same_day.published?'В этот день по этому посту уже вышел ролик в Instagram — пост лучше перенести':'В этот день уже стоит ролик по этому посту — перенесите ролик'):at?'Запланировано: '+planWhen(at):'Пост вернулся в очередь');}catch(e){toast(e.message,true);}
   await renderPlan();
 }
 function planDropAtDay(date){
@@ -98,7 +106,7 @@ document.addEventListener('drop',e=>{
 document.addEventListener('change',e=>{const t=e.target.closest?.('[data-plan-retime]');if(!t||!t.value)return;planMove(t.dataset.planRetime,t.dataset.planDate+'T'+t.value);});
 document.addEventListener('click',async e=>{
   if(state.view!=='publishing')return;
-  const b=e.target.closest('[data-plan-langs],[data-plan-week],[data-plan-slots],[data-plan-slot-del],[data-plan-slot-add],[data-plan-open],[data-plan-unplan],[data-plan-now],#plan-legacy-open');if(!b)return;
+  const b=e.target.closest('[data-plan-langs],[data-plan-week],[data-plan-slots],[data-plan-slot-del],[data-plan-slot-add],[data-plan-open],[data-plan-unplan],[data-plan-now],[data-plan-resend],#plan-legacy-open');if(!b)return;
   try{
     if(b.dataset.planLangs){const two=(planState.data.publish_langs||['ru']).includes('kk');await api('/api/plan/langs','POST',{langs:two?['ru']:['ru','kk']});toast(two?'По умолчанию посты выходят на русском':'По умолчанию посты выходят на русском и казахском');await renderPlan();return;}
         if(b.id==='plan-legacy-open'){clearTimeout(planState.timer);$('#publishing-view').classList.remove('plan-mode');await renderPublishing();return;}
@@ -108,6 +116,7 @@ document.addEventListener('click',async e=>{
     if(b.dataset.planSlotDel){const [d,t]=b.dataset.planSlotDel.split('|');const slots={...planState.data.template};slots[d]=(slots[d]||[]).filter(x=>x!==t);await api('/api/plan/template','POST',{slots});await renderPlan();return;}
     if(b.dataset.planSlotAdd!==undefined){const d=b.dataset.planSlotAdd,v=$('#plan-slot-new-'+d).value;if(!v)return;const slots={...planState.data.template};slots[d]=[...(slots[d]||[]),v];await api('/api/plan/template','POST',{slots});await renderPlan();return;}
     if(b.dataset.planUnplan){await planMove(b.dataset.planUnplan,null);return;}
+    if(b.dataset.planResend){b.disabled=true;await api('/api/picks/'+encodeURIComponent(b.dataset.planResend)+'/publish','POST',{revision:Number(b.dataset.planRev)});toast('Отправляю снова');await renderPlan();return;}
     if(b.dataset.planNow){b.disabled=true;await api('/api/picks/'+encodeURIComponent(b.dataset.planNow)+'/plan','POST',{at:'now'});toast('Публикую сейчас');await renderPlan();return;}
   }catch(err){toast(err.message,true);await renderPlan();}
 });

@@ -30,7 +30,7 @@ def normalize_source_inputs(value):
   if host=='zan.kz':url='https://adilet.zan.kz/rus';d['kind']='reference';note='Уточнён адрес справочной базы Әділет'
   valid=public_url_shape(url) and not any(ord(c)<33 or c in '\\' for c in url) and (urlsplit(url).hostname or '') not in ('google.com','www.google.com')
   kind=d.get('kind','auto');stream=d.get('stream','life')
-  if kind not in ('auto','feed','html','reference') or stream not in ('life','technology','workflow','institutions'):raise ValueError('Неизвестный тип или направление источника')
+  if kind not in ('auto','feed','html','reference','api') or stream not in ('life','technology','workflow','institutions'):raise ValueError('Неизвестный тип или направление источника')
   if valid:
    p=urlsplit(url);url=urlunsplit((p.scheme.lower(),p.netloc.lower(),p.path or '/',p.query,''))
   rows.append(dict(id=hashlib.sha256(url.encode()).hexdigest()[:24],url=url,name=name,kind=kind,stream=stream,jurisdiction=str(d.get('jurisdiction','World'))[:30],language=str(d.get('language',''))[:12],enabled=bool(d.get('enabled',True)) and valid,raw_input=original,note=note,status='pending' if valid else 'invalid',error=None if valid else 'Нужен адрес конкретного публичного источника HTTP(S); строка сохранена для исправления',last_checked_at=None,last_success_at=None,count=0))

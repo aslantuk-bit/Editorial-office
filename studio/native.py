@@ -1,5 +1,5 @@
 """Direct publisher APIs. Fixed TLS hosts, local account IDs, version-bound Keychain secrets."""
-import hashlib,http.client,json,re,sqlite3,threading,time,uuid
+import hashlib,http.client,json,os,re,sqlite3,threading,time,uuid
 from pathlib import Path
 from datetime import datetime,timedelta,timezone
 from urllib.parse import urlencode
@@ -14,6 +14,8 @@ from .store import now
 
 _LOCK=threading.RLock();_SLOTS=threading.BoundedSemaphore(4)
 _SETTINGS='native_accounts';_HOSTS={'telegram':'api.telegram.org','linkedin':'api.linkedin.com','facebook':'graph.facebook.com','instagram':'graph.instagram.com','threads':'graph.threads.com','x':'api.x.com','vk':'api.vk.com','youtube':'www.googleapis.com','tiktok':'open.tiktokapis.com'}
+# Загрузка файлов — отдельный список: через обычный request() (JSON, Bearer) хост загрузки недоступен, а в upload_binary — только эти два.
+_RUPLOAD='rupload.facebook.com';_UPLOAD_HOSTS=(_RUPLOAD,_HOSTS['telegram'])
 
 def _telegram_entity_error(value):
  return isinstance(value,dict) and value.get('ok') is False and isinstance(value.get('description'),str) and "can't parse entities" in value['description'].lower()
@@ -93,6 +95,50 @@ def request(host,path,token,payload=None,write=False,write_guard=None):
  except Exception:raise outcome('Нет корректного подтверждения от площадки; секреты в журнал не записываются') from None
  finally:conn.close()
 
+def upload_binary(host,path,headers,body_path,write_guard=None,prefix=b'',suffix=b''):
+ """Stream a local file with POST (prefix+file+suffix; multipart framing goes in prefix/suffix). Allowlisted hosts only, JSON answer."""
+ if host not in _UPLOAD_HOSTS or not isinstance(path,str) or not path.startswith('/') or any(c in path for c in ('\r','\n','#')):raise DeliveryRejected('Недопустимый адрес площадки')
+ body_path=Path(body_path)
+ try:size=body_path.stat().st_size
+ except OSError:raise DeliveryRejected('Файл видео недоступен') from None
+ head={'Accept':'application/json','User-Agent':'EditorialStudio/1.0',**(headers or {})}
+ head['Content-Length']=str(len(prefix)+size+len(suffix))
+ head.setdefault('Content-Type','application/octet-stream')
+ def chunks():
+  if prefix:yield prefix
+  with body_path.open('rb') as f:
+   while True:
+    block=f.read(1024*1024)
+    if not block:break
+    yield block
+  if suffix:yield suffix
+ conn=http.client.HTTPSConnection(host,timeout=60,context=tls_context());outcome=DeliveryRejected
+ try:
+  with request_deadline(conn,1200) as track:
+   _connect(conn)
+   # The guard only checks the account revision; it holds a global lock, so enter it briefly, never across the long stream.
+   # Trade-off: check-then-release. An account edit can still land between this check and the first byte, and the request
+   # then goes out with the old token; the window is the time to open the stream, and the alternative (holding the
+   # global lock for up to twenty minutes of streaming) would freeze every other publisher.
+   if write_guard:
+    with write_guard():pass
+    outcome=DeliveryUnknown
+   conn.request('POST',path,body=chunks(),headers=head)
+   with conn.getresponse() as response:
+    track(response)
+    if not 200<=response.status<300:
+     error=DeliveryRejected if response.status in (400,401,403,404,405,413,415,422,429) else outcome
+     raise error('Площадка не приняла файл (HTTP '+str(response.status)+')')
+    data=response.read(512*1024+1)
+    if len(data)>512*1024:raise ValueError()
+    result=json.loads(data.decode('utf-8')) if data else {}
+    if not isinstance(result,dict):raise ValueError()
+    if result.get('error') or result.get('ok') is False or result.get('success') is False:raise DeliveryRejected('Площадка отклонила файл. Проверьте разрешения и токен.')
+    return result
+ except (DeliveryRejected,DeliveryUnknown):raise
+ except Exception:raise outcome('Нет корректного подтверждения загрузки; секреты в журнал не записываются') from None
+ finally:conn.close()
+
 def _tg_html(content,footer):
  # Plain post text, the closing service line in italics.
  import html
@@ -102,7 +148,7 @@ def _tg_html(content,footer):
 def _via_page(a):return str(a.get('token','')).startswith('EAA')
 
 class NativeClient:
- def __init__(self,accounts,transport=None,write_guard=None):self.accounts=accounts;self._send=transport or request;self.write_guard=write_guard or nullcontext
+ def __init__(self,accounts,transport=None,write_guard=None,uploader=None):self.accounts=accounts;self._send=transport or request;self._upload=uploader or upload_binary;self.write_guard=write_guard or nullcontext
  def _call(self,a,method,payload=None,write=False):
   host=_HOSTS[a['platform']]
   # Instagram linked to a Facebook Page publishes with the Page token through the Facebook Graph host.
@@ -247,6 +293,99 @@ class NativeClient:
    if not isinstance(post_id,str) or not re.fullmatch(r'urn:li:(?:share|ugcPost):[0-9]+',post_id):raise DeliveryUnknown('Не подтверждён идентификатор публикации LinkedIn')
   return {'post_id':post_id,'integration_id':integration_id,'platform':platform}
 
+ def create_reel(self,integration_id,platform,video,caption,ai_generated,pending=None):
+  """Короткое вертикальное видео в Instagram Reels, Facebook Reels или Telegram."""
+  a=next((a for a in self.accounts if a['id']==integration_id),None)
+  limits={'instagram':2200,'facebook':63206,'telegram':1024}
+  if platform not in limits:raise DeliveryRejected('Видео на эту площадку не отправляется')
+  if not a or a['platform']!=platform or not a.get('verified'):raise DeliveryRejected('Аккаунт не проверен или относится к другой площадке')
+  if not isinstance(caption,str) or len(caption)>limits[platform]:raise DeliveryRejected('Подпись не помещается в лимит площадки. Сократите её.')
+  try:caption.encode('utf-8')
+  except UnicodeEncodeError:raise DeliveryRejected('Недопустимые символы подписи') from None
+  video=Path(video);size=0
+  if not (pending and platform=='instagram'):    # продолжение обработки уже загруженного видео файла не касается
+   try:size=video.stat().st_size if video.is_file() else 0
+   except OSError:size=0
+   if video.suffix.lower()!='.mp4' or not 0<size<=100*1024*1024:raise DeliveryRejected('Нужен файл .mp4 не больше 100 МБ')
+  try:verified=self.verify(a)
+  except DeliveryRejected:
+   if pending and platform=='instagram':
+    try:
+     started=datetime.fromisoformat(pending['started_at']);at=datetime.now(timezone.utc)
+     if started.tzinfo and timedelta(0)<=at-started<timedelta(minutes=10):return {**pending,'pending':True,'integration_id':integration_id,'platform':platform,'next_check_at':(at+timedelta(seconds=60)).isoformat()}
+    except (ValueError,KeyError,TypeError):pass
+   raise
+  if verified['target']!=a['target']:raise DeliveryRejected('Адрес канала изменился. Повторно проверьте подключение.')
+  ident={'integration_id':integration_id,'platform':platform}
+  if platform=='instagram':
+   post_id=self._instagram_reel(a,video,size,caption,ai_generated,pending)
+   if isinstance(post_id,dict):return {**post_id,**ident}
+  elif platform=='facebook':
+   # start only opens an upload session: nothing is public yet, so an ambiguous answer is Rejected, not Unknown (write=False)
+   start=self._call(a,a['target']+'/video_reels',{'upload_phase':'start'},False).get('video_id')
+   if not isinstance(start,str) or not re.fullmatch(r'[0-9]{1,40}',start):raise DeliveryRejected('Facebook не выдал номер видео; ничего не опубликовано')
+   self._rupload(a,'/video-upload/v25.0/'+start,video,size)
+   done=self._call(a,a['target']+'/video_reels',{'upload_phase':'finish','video_id':start,'video_state':'PUBLISHED','description':caption},True)
+   if not isinstance(done,dict) or done.get('success') is not True:raise DeliveryUnknown('Facebook не подтвердил публикацию видео')
+   post_id=start
+  else:
+   boundary=uuid.uuid4().hex
+   fields=[('chat_id',a['target']),('caption',caption),('supports_streaming','true')] if caption else [('chat_id',a['target']),('supports_streaming','true')]
+   prefix=''.join('--'+boundary+'\r\nContent-Disposition: form-data; name="'+k+'"\r\n\r\n'+v+'\r\n' for k,v in fields)
+   prefix+='--'+boundary+'\r\nContent-Disposition: form-data; name="video"; filename="reel.mp4"\r\nContent-Type: video/mp4\r\n\r\n'
+   result=self._upload('api.telegram.org','/bot'+a['token']+'/sendVideo',{'Content-Type':'multipart/form-data; boundary='+boundary},video,write_guard=self.write_guard,prefix=prefix.encode(),suffix=('\r\n--'+boundary+'--\r\n').encode())
+   if isinstance(result,dict) and result.get('ok') is False:raise DeliveryRejected('Площадка отклонила запрос. Проверьте разрешения и токен.')
+   receipt=(result or {}).get('result',{}) if isinstance(result,dict) else {}
+   if not isinstance(receipt,dict) or type(receipt.get('message_id')) is not int or str((receipt.get('chat') or {}).get('id'))!=a['target']:raise DeliveryUnknown('Не подтверждено сообщение в выбранном канале')
+   post_id=str(receipt['message_id'])
+  return {'post_id':post_id,**ident}
+ def _rupload(self,a,path,video,size):
+  # Upload is not publishing: a failure here leaves nothing public, so no write guard and no "unknown" outcome.
+  self._upload(_RUPLOAD,path,{'Authorization':'OAuth '+a['token'],'offset':'0','file_size':str(size)},video)
+ def _instagram_reel(self,a,video,size,caption,ai_generated,pending=None):
+  started=(pending or {}).get('started_at') or now()
+  try:
+   if pending:
+    container=pending['remote_id']
+    if pending.get('target')!=a['target'] or pending.get('platform')!='instagram':raise ValueError()
+    if datetime.now(timezone.utc)-datetime.fromisoformat(started)>timedelta(minutes=10):raise DeliveryNotPublished('Instagram не обработал видео за десять минут; публикация не вызывалась')
+   else:
+    container=self._call(a,a['target']+'/media',{'media_type':'REELS','upload_type':'resumable','caption':caption,'share_to_feed':True,'is_ai_generated':bool(ai_generated)},True).get('id')
+    if not isinstance(container,str) or not re.fullmatch(r'[0-9]{1,40}',container):raise ValueError()
+    self._rupload(a,'/ig-api-upload/v25.0/'+container,video,size)
+   if not isinstance(container,str) or not re.fullmatch(r'[0-9]{1,40}',container):raise ValueError()
+   status=self._call(a,container+'?fields=status_code').get('status_code')
+   if status=='PUBLISHED':raise DeliveryUnknown('Instagram сообщает об уже опубликованном контейнере; нужна ручная сверка')
+   if status=='IN_PROGRESS':return {'pending':True,'remote_id':container,'started_at':started,'next_check_at':(datetime.now(timezone.utc)+timedelta(seconds=60)).isoformat(),'target':a['target'],'platform':'instagram'}
+   if status!='FINISHED':raise DeliveryNotPublished('Instagram не обработал видео; публикация не вызывалась. Проверьте формат и размер ролика.')
+  except DeliveryUnknown:
+   if 'status' in locals() and status=='PUBLISHED':raise
+   raise DeliveryRejected('Контейнер Instagram не подтверждён; публикация не вызывалась') from None
+  except DeliveryRejected:raise
+  except Exception:raise DeliveryRejected('Не удалось подготовить видео Instagram; публикация не вызывалась') from None
+  posted=self._call(a,a['target']+'/media_publish',{'creation_id':container},True).get('id')
+  if not isinstance(posted,str) or not re.fullmatch(r'[0-9]{1,40}',posted):raise DeliveryUnknown('Instagram не подтвердил ID публикации')
+  return posted
+
+ def add_comment(self,integration_id,platform,post_id,text):
+  """Комментарий автора к своему посту: казахский текст, не влезший в пост. В Telegram — ответ на пост в канале."""
+  a=next((a for a in self.accounts if a['id']==integration_id),None)
+  if not a or a['platform']!=platform or not a.get('verified'):raise DeliveryRejected('Аккаунт не проверен или относится к другой площадке')
+  if not isinstance(text,str) or not text.strip() or not isinstance(post_id,str) or not post_id:raise DeliveryRejected('Нет текста комментария или поста')
+  if platform=='telegram':
+   if not post_id.isdigit():raise DeliveryRejected('Неверный номер сообщения Telegram')
+   result=self._call(a,'sendMessage',{'chat_id':a['target'],'text':text,'reply_parameters':{'message_id':int(post_id)},'link_preview_options':{'is_disabled':True}},True)
+   if isinstance(result,dict) and result.get('ok') is False:raise DeliveryRejected('Telegram не принял ответ на пост')
+   receipt=(result or {}).get('result',{})
+   if type(receipt.get('message_id')) is not int:raise DeliveryUnknown('Не подтверждён ответ на пост в канале')
+   return str(receipt['message_id'])
+  if platform not in ('facebook','instagram') or not re.fullmatch(r'[0-9_]{1,80}',post_id):raise DeliveryRejected('Комментарий на этой площадке не поддерживается')
+  try:result=self._call(a,post_id+'/comments',{'message':text},True)
+  except DeliveryRejected as e:
+   raise DeliveryRejected(str(e).rstrip('.')+'. Проверьте у ключа разрешение '+('instagram_manage_comments' if platform=='instagram' else 'pages_manage_engagement')) from e
+  cid=(result or {}).get('id')
+  if not isinstance(cid,str) or not cid:raise DeliveryUnknown('Площадка не подтвердила комментарий')
+  return cid
  def _instagram_post(self,a,content,media,pending=None):
   started=(pending or {}).get('started_at') or now()
   try:

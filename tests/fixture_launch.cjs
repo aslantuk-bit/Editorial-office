@@ -7,6 +7,11 @@ async function startFixture(){
  const lines=createInterface({input:server.stdout});
  const [line]=await Promise.race([once(lines,'line'),once(server,'exit').then(([code])=>{throw new Error('Fixture exited '+code);})]);
  const fixture=JSON.parse(line);
- return {base:'http://127.0.0.1:'+fixture.port,token:fixture.token,stop:()=>server.kill('SIGTERM')};
+ // stop() закрывает чтение вывода и ждёт выхода дочернего процесса: сценарий завершается сам, без process.exit.
+ const stop=async()=>{
+  lines.close();server.stdout.destroy();
+  if(server.exitCode===null&&server.signalCode===null){const gone=once(server,'exit');server.kill('SIGTERM');await gone;}
+ };
+ return {base:'http://127.0.0.1:'+fixture.port,token:fixture.token,stop};
 }
 module.exports={startFixture};

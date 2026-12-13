@@ -179,7 +179,7 @@ class RetiredSourceTests(unittest.TestCase):
         registry.update(old['id'], {'enabled': True})
         rows = {r['url']: r for r in registry.install_catalog()}
         self.assertTrue(rows['https://nationalbank.kz/ru']['enabled'])
-        self.assertEqual(store.setting('source_catalog_version'), 2)
+        self.assertEqual(store.setting('source_catalog_version'), 3)  # 3: архив Мажилиса и Сената (10.12.2026)
 
 
 if __name__ == '__main__':

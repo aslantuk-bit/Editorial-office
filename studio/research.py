@@ -35,6 +35,11 @@ def _read(row,at):
  observation=dict(source_id=row['id'],name=row['name'],url=row['url'],kind=row['kind'],stream=row['stream'],jurisdiction=row['jurisdiction'],count=0,error=None,last_checked_at=at.isoformat())
  if row['kind']=='reference':return [],{**observation,'status':'reference','error':'Справочная база: документ читается по конкретной ссылке; не используется как новостная лента'}
  try:
+  if row['kind']=='api':
+   from .lawmakers import read_listing
+   found=read_listing(row['url'],at)
+   items=[{**c,'source_id':row['id'],'source_name':row['name'],'stream':row['stream'],'jurisdiction':row['jurisdiction'],'source_language':row.get('language','')} for c in found]
+   return items,{**observation,'status':'read' if found else 'empty','count':len(found),'error':None if found else 'Новых записей за последние дни нет'}
   response=fetch_public(row['url']);text=response['text'];kind=row['kind']
   if kind=='feed' or (kind=='auto' and ('xml' in response['content_type'] or text.lstrip().startswith(('<?xml','<rss','<feed')))):
    found=parse_feed(text,response['url'])

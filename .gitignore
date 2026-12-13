@@ -2,9 +2,19 @@ data/
 __pycache__/
 *.pyc
 .env
+.superpowers/
 artifacts/
 tools/editor-build/node_modules/
 
 /tmp/
 
 .DS_Store
+
+# оценка постов: прогоны и отчёты не храним
+.claude/hillclimb/**/traces/
+.claude/hillclimb/**/report.html
+.claude/hillclimb/**/_state.json
+.claude/hillclimb/**/trajectory/
+.claude/hillclimb/**/errors.jsonl
+
+.worktrees/

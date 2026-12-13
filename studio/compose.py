@@ -38,3 +38,41 @@ def validate_langs(value):
     if not isinstance(value, list) or not value or 'ru' not in value or set(value) - set(LANGS):
         raise ValueError('Язык поста: русский или русский и казахский')
     return [l for l in LANGS if l in value]
+
+
+# Казахский текст первым комментарием, когда два языка не влезают в один пост (13.12.2026).
+# Instagram и страница Facebook; Telegram по-прежнему получает только русский.
+COMMENT_LIMITS = {'telegram': 4096, 'facebook': 8000, 'instagram': 2200}
+
+
+def kk_comment(m, platform, ai_note=True):
+    """Части казахского комментария: обычно одна; длинный текст режется по абзацам."""
+    kk, _ = split_source(m.get('kk_body'))
+    if not kk.strip():
+        return []
+    title = ((m.get('pick') or {}).get('kk_title') or '').strip()
+    text = ('🇰🇿 ' + title + '\n\n' if title else '🇰🇿 ') + kk.strip()
+    limit = COMMENT_LIMITS.get(platform, 2200)
+    # Строка об ИИ есть в самом посте; в комментарий она идёт, только если не мешает уложиться в один.
+    if ai_note and len(text) + 2 + len(AI_NOTE['kk']) <= limit:
+        text += '\n\n' + AI_NOTE['kk']
+    parts, cur = [], ''
+    def push(piece, sep):
+        nonlocal cur
+        if cur and len(cur) + len(sep) + len(piece) <= limit:
+            cur += sep + piece
+        else:
+            if cur:
+                parts.append(cur)
+            cur = piece
+    for para in text.split('\n\n'):
+        if len(para) <= limit:
+            push(para, '\n\n');continue
+        sep = '\n\n'                          # абзац длиннее лимита: дописываем его по словам
+        for word in para.split(' '):
+            while len(word) > limit:
+                push(word[:limit], sep);word = word[limit:];sep = ' '
+            push(word, sep);sep = ' '
+    if cur:
+        parts.append(cur)
+    return parts

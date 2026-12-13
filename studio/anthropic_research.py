@@ -71,7 +71,7 @@ def _parse_answer(text):
     return value
 
 
-def _search_evidence(blocks, *, finished):
+def _search_evidence(blocks, *, finished, limit=MAX_SEARCHES):
     calls = {}
     completed = set()
     hits = []
@@ -82,7 +82,7 @@ def _search_evidence(blocks, *, finished):
             call_id = block.get("id")
             args = block.get("input")
             if (block.get("name") != "web_search" or not isinstance(call_id, str) or not call_id
-                    or call_id in calls or len(calls) >= MAX_SEARCHES or not isinstance(args, dict)):
+                    or call_id in calls or len(calls) >= limit or not isinstance(args, dict)):
                 raise ModelError("Некорректный вызов инструмента или превышен лимит веб-поиска.")
             query = args.get("query")
             calls[call_id] = query.strip()[:1000] if isinstance(query, str) else ""
@@ -211,7 +211,8 @@ class AnthropicResearchModel:
                 instructions.append(item["content"])
             else:
                 conversation.append({"role": role, "content": item["content"]})
-        instructions.append("Верни только один корректный объект JSON без Markdown и комментариев.")
+        if schema is None:
+            instructions.append("Верни только один корректный объект JSON без Markdown и комментариев.")
         result = self._request("\n\n".join(instructions), conversation, expires=monotonic() + DEADLINE,
                                schema=schema, complete=True)
         stop = result.get("stop_reason")
@@ -237,11 +238,11 @@ class AnthropicResearchModel:
             error.model_output = text[:MAX_MODEL_OUTPUT]
             raise
 
-    def search(self, brief, title, url, *, gaps=None):
+    def search(self, brief, title, url, *, gaps=None, max_searches=MAX_SEARCHES, deadline=DEADLINE):
         author_input = {"brief": brief, "title": title, "url": url, "gaps": gaps or []}
         messages = [{"role": "user", "content": json.dumps(author_input, ensure_ascii=False)}]
-        tools = [{"type": "web_search_20250305", "name": "web_search", "max_uses": MAX_SEARCHES}]
-        expires = monotonic() + DEADLINE
+        tools = [{"type": "web_search_20250305", "name": "web_search", "max_uses": max_searches}]
+        expires = monotonic() + deadline
         blocks = []
         for _ in range(2):
             result = self._request(SEARCH_INSTRUCTIONS, messages, expires=expires, tools=tools)
@@ -249,7 +250,7 @@ class AnthropicResearchModel:
             if reason not in ("end_turn", "pause_turn"):
                 raise ModelError("Веб-поиск Claude не завершён. Уточните задание и повторите запрос.")
             blocks.extend(result["content"])
-            evidence = _search_evidence(blocks, finished=reason == "end_turn")
+            evidence = _search_evidence(blocks, finished=reason == "end_turn", limit=max_searches)
             if evidence is not None:
                 return evidence
             # Anthropic counts max_uses across this whole turn, including the continuation.

@@ -153,12 +153,12 @@ class ResearchModel:
             raise ModelError("Модель вернула неверный формат JSON. Нужен объект.")
         return result
 
-    def search(self, brief, title, url, *, gaps=None):
+    def search(self, brief, title, url, *, gaps=None, max_searches=4, deadline=None):
         author_input = {"brief": brief, "title": title, "url": url, "gaps": gaps or []}
         output = self._request(
             instructions=SEARCH_INSTRUCTIONS, input=json.dumps(author_input, ensure_ascii=False),
             tools=[{"type": "web_search"}], tool_choice="required",
-            include=["web_search_call.action.sources"], max_tool_calls=4,
+            include=["web_search_call.action.sources"], max_tool_calls=max_searches,
         )
         parts = _output_parts(output)
         calls = [item for item in output if item.get("type") == "web_search_call"]
