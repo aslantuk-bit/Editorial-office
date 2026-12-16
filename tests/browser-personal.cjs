@@ -33,13 +33,20 @@ const ED='#personal-word-editor #body-input';
   const saved=(await (await context.request.get(fx.base+'/api/personal')).json()).drafts[0];
   assert.deepEqual([saved.title,saved.body,saved.kk_title,saved.kk_body,saved.langs],['Заголовок','Личный пост👍','Тақырып','Жеке пост',['ru','kk']]);
   assert.match(await card.innerText(),/не опубликовано/);
-  // Обложка по заголовку видна сразу, «Другая обложка» меняет раскладку, текст не трогает.
+  // Обложка по заголовку видна сразу; «Пересобрать обложку» даёт девять вариантов, выбранный становится обложкой, текст не меняется.
   const pic=card.locator('.pick-cover img');await pic.waitFor({timeout:30000});
-  const first=await pic.getAttribute('src'),name=await card.locator('.pick-cover figcaption').innerText();
+  const first=await pic.getAttribute('src');
   if(process.env.SHOT)await page.screenshot({path:process.env.SHOT+'-cover.png'});
-  await card.locator('[data-personal-cover-next]').click();
+  await card.locator('[data-cover-open]').click();
+  const dialog=page.locator('#cover-dialog'),cell=dialog.locator('[data-cover-pick="4"]:not([disabled])');await cell.waitFor({timeout:60000});
+  const sheet=()=>cell.evaluate(c=>c.style.backgroundImage),was=await sheet();
+  await dialog.locator('[data-cover-text="hero"]').fill('600 тыс.');
+  await page.waitForFunction(old=>{const c=document.querySelector('[data-cover-pick="4"]');return !c.disabled&&c.style.backgroundImage!==old;},was,{timeout:60000});
+  if(process.env.SHOT)await page.screenshot({path:process.env.SHOT+'-dialog.png'});
+  await dialog.locator('[data-cover-more]').click();
+  await page.waitForFunction(()=>document.querySelector('.cover-grid.loading'));await cell.waitFor({timeout:60000});
+  await cell.click();await dialog.waitFor({state:'hidden',timeout:60000});
   await page.waitForFunction(was=>{const i=document.querySelector('[data-personal-card] .pick-cover img');return i&&i.getAttribute('src')!==was;},first,{timeout:30000});
-  assert.notEqual(await card.locator('.pick-cover figcaption').innerText(),name);
   assert.equal((await (await context.request.get(fx.base+'/api/personal')).json()).drafts[0].body,saved.body);
   await card.locator('[data-personal-send]').click();
   assert.match(await page.locator('[data-personal-card] .personal-panel').innerText(),/(Площадки не подключены|Отправить сейчас)/);

@@ -91,7 +91,8 @@ def style_for(kind: str, owner: dict) -> dict:
     if series:
         title = re.sub(r'^\s*серия\s*:\s*', '', series, flags=re.I).strip() or series      # «Серия: » часто уже в названии
         return {**_PRESETS['series'], 'layout': 'series', 'label': f'Серия: {title}'}
-    layout = style_of({'pick': {'cover': owner.get('cover')}, 'title': owner.get('title') or ''})
+    cover = owner.get('cover') if owner.get('cover') in _PRESETS else None      # образы posters.py роликам незнакомы
+    layout = style_of({'pick': {'cover': cover}, 'title': owner.get('title') or ''})
     if layout not in _PRESETS:
         layout = 'night'
     return {**_PRESETS[layout], 'layout': layout, 'label': pick_label()}

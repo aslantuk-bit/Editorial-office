@@ -1,6 +1,6 @@
 import unittest
 
-from studio.cover import STYLES, DEFAULT_STYLE, render_cover, style_of, next_style
+from studio.cover import STYLES, DEFAULT_STYLE, render_cover, style_of
 
 
 class CoverTests(unittest.TestCase):
@@ -18,12 +18,6 @@ class CoverTests(unittest.TestCase):
         self.assertEqual(style_of({'id': 'a', 'pick': {}}), style_of({'id': 'a', 'pick': {'cover': 'bad'}}))
         self.assertGreater(len({style_of({'id': str(i), 'pick': {}}) for i in range(40)}), 3)
         self.assertEqual(style_of({}), DEFAULT_STYLE)
-
-    def test_next_style_goes_round(self):
-        seen, s = [], 'night'
-        for _ in STYLES:
-            s = next_style(s);seen.append(s)
-        self.assertEqual(sorted(seen), sorted(STYLES))
 
 
 if __name__ == '__main__':

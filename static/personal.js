@@ -14,11 +14,12 @@ function personalText(p){return personalLang(p)==='kk'?p.kk_text:p.text;}
 // Своя обложка (файл) меняется вместе с ревизией, нарисованная — с заголовком и раскладкой.
 function personalCoverKey(p){return p.cover?p.id+'|'+p.revision:p.id+'|'+p.title+'|'+p.cover_style;}
 function personalCover(p){
-  if(!p.cover&&!p.cover_style)return '<figure class="pick-cover" data-personal-cover="'+esc(p.id)+'">'+reelSlot('personal',p.id,p.reel)+'</figure>';
-  const src=personalCovers.get(personalCoverKey(p)),name=p.cover?'':personalState.data?.covers?.[p.cover_style]||'';
-  const edit=p.cover_editable?' · <button type="button" class="text-button" data-personal-cover-edit="'+esc(p.id)+'">Изменить обложку</button>'
-    :p.cover_style&&p.status==='draft'&&!p.delivering&&!p.translating?' <button type="button" class="pick-cover-next" data-personal-cover-next="'+esc(p.id)+'">Другая обложка</button>':'';
-  return '<figure class="pick-cover" data-personal-cover="'+esc(p.id)+'">'+(src?'<img src="'+esc(src)+'" alt="Обложка поста" data-personal-zoom="1">':'<span class="pick-cover-wait">'+(p.cover?'Загружаю':'Рисую')+' обложку…</span>')+reelSlot('personal',p.id,p.reel)+'<figcaption>Обложка'+(name?' «'+esc(name)+'»':'')+' · <button type="button" class="text-button" data-personal-cover-save="'+esc(p.id)+'">Скачать</button>'+edit+'</figcaption></figure>';
+  if(!p.cover&&!p.cover_style)return '<figure class="pick-cover" data-personal-cover="'+esc(p.id)+'">'+reelSlot('personal',p.id,p.reel)+(p.status==='draft'&&!p.delivering&&!p.translating?'<figcaption>Обложки нет: у поста нет заголовка.'+coverButton('personal',p.id)+'</figcaption>':'')+'</figure>';
+  const src=personalCovers.get(personalCoverKey(p)),name=p.cover?'':personalState.data?.covers?.[(p.cover_style||'').split(':')[0]]||'';
+  const edit=p.cover_editable?' · <button type="button" class="text-button" data-personal-cover-edit="'+esc(p.id)+'">Править плакат</button>':'';
+  const rebuild=p.status==='draft'&&!p.delivering&&!p.translating?coverButton('personal',p.id):'';
+  const old=p.cover_outdated?'<div class="cover-note">Заголовок поста изменился, обложка прежняя</div>':'';
+  return '<figure class="pick-cover" data-personal-cover="'+esc(p.id)+'">'+(src?'<img src="'+esc(src)+'" alt="Обложка поста" data-personal-zoom="1">':'<span class="pick-cover-wait">'+(p.cover?'Загружаю':'Рисую')+' обложку…</span>')+reelSlot('personal',p.id,p.reel)+'<figcaption>Обложка'+(name?' «'+esc(name)+'»':'')+' · <button type="button" class="text-button" data-personal-cover-save="'+esc(p.id)+'">Скачать</button>'+edit+rebuild+old+'</figcaption></figure>';
 }
 function personalCoverForm(p){
   if(personalState.coverEdit!==p.id)return '';
@@ -31,7 +32,7 @@ function personalCoverForm(p){
   return '<div class="personal-panel personal-cover-form"><strong>Обложка</strong>'
     +field('h1','Заголовок (перенос строки — Enter)',true)+field('hero','Большое число',false)+field('label','Подпись под числом',true)+field('line','Строка внизу',true)
     +'<div class="personal-row">'+size('h1size','Размер заголовка',60,200)+size('hsize','Размер числа',100,420)+'<label>Цвет акцента <select class="personal-cover-field" data-cover-field="accent">'+accents+'</select></label></div>'
-    +'<div class="pick-actions"><button type="button" class="primary" data-personal-cover-build="'+esc(p.id)+'"'+(busy?' disabled':'')+'>'+(busy?'Собираю…':'Пересобрать обложку')+'</button><button type="button" data-personal-cover-close="1">Закрыть</button></div>'
+    +'<div class="pick-actions"><button type="button" class="primary" data-personal-cover-build="'+esc(p.id)+'"'+(busy?' disabled':'')+'>'+(busy?'Собираю…':'Сохранить плакат')+'</button><button type="button" data-personal-cover-close="1">Закрыть</button></div>'
     +'<div class="field-help">Прежняя обложка сохраняется рядом. Правки запоминаются и в файлах серии.</div></div>';
 }
 async function loadPersonalCovers(){
@@ -145,7 +146,7 @@ function personalCopyFallback(text){
 }
 function personalUrl(id,action){return '/api/personal/'+encodeURIComponent(id)+'/'+action;}
 document.addEventListener('click',async e=>{
-  const b=e.target.closest('#personal-new,[data-personal-edit-lang],[data-personal-fb],[data-personal-done],[data-personal-edit],[data-personal-save],[data-personal-cancel],[data-personal-draft],[data-personal-ask-delete],[data-personal-delete],[data-personal-delete-cancel],[data-personal-sent-close],[data-personal-lang],[data-personal-zoom],[data-personal-cover-save],[data-personal-attachment],[data-personal-send],[data-personal-send-close],[data-personal-deliver],[data-personal-retry],[data-personal-translate],[data-personal-cover-edit],[data-personal-cover-close],[data-personal-cover-build],[data-personal-cover-next]');
+  const b=e.target.closest('#personal-new,[data-personal-edit-lang],[data-personal-fb],[data-personal-done],[data-personal-edit],[data-personal-save],[data-personal-cancel],[data-personal-draft],[data-personal-ask-delete],[data-personal-delete],[data-personal-delete-cancel],[data-personal-sent-close],[data-personal-lang],[data-personal-zoom],[data-personal-cover-save],[data-personal-attachment],[data-personal-send],[data-personal-send-close],[data-personal-deliver],[data-personal-retry],[data-personal-translate],[data-personal-cover-edit],[data-personal-cover-close],[data-personal-cover-build]');
   if(!b||state.view!=='personal')return;
   e.stopPropagation();
   try{
@@ -156,7 +157,6 @@ document.addEventListener('click',async e=>{
     if(b.dataset.personalZoom){b.closest('.pick-cover').classList.toggle('big');return;}
     if(b.dataset.personalLang){personalState.lang[b.dataset.personal]=b.dataset.personalLang;if(personalState.sent===b.dataset.personal)personalState.sent=null;await renderPersonal();return;}
     if(b.dataset.personalCoverSave){const r=await api(personalUrl(b.dataset.personalCoverSave,'cover'));personalDownload(r.image,r.name,'image/jpeg');return;}
-    if(b.dataset.personalCoverNext){const p=personalById(b.dataset.personalCoverNext);if(!p)return;b.disabled=true;await api(personalUrl(p.id,'next-cover'),'POST',{revision:p.revision});await renderPersonal();return;}
     if(b.dataset.personalAttachment){const r=await api(personalUrl(b.dataset.personalAttachment,'attachment'));personalDownload(r.data,r.name,'application/pdf');return;}
     if(b.dataset.personalSentClose){personalState.sent=null;await renderPersonal();return;}
     if(b.dataset.personalSendClose){personalState.send=null;await renderPersonal();return;}

@@ -69,10 +69,8 @@ class SeriesTests(unittest.TestCase):
         self.assertEqual(base64.b64decode(pdf['data'].split(',', 1)[1]), PDF)
         self.assertEqual(self.app.dispatch('GET', '/api/picks/' + ids[1] + '/attachment', {})[0], 404)
 
-    def test_series_cover_cannot_be_swapped_and_files_stay_inside_series_folder(self):
-        ids = import_series(self.store, spec(), self.src)['created']
-        m = self.store.get(ids[1])
-        self.assertEqual(self.app.dispatch('POST', '/api/picks/' + m['id'] + '/cover', {'revision': m['revision']})[0], 422)
+    def test_files_stay_inside_series_folder(self):
+        import_series(self.store, spec(), self.src)
         self.assertTrue(files_dir(self.store).joinpath('nk-test', '01.jpg').is_file())
         for bad in ('../db', '/etc/hosts', 'nk-test/../../db', ''):
             with self.assertRaises(KeyError):

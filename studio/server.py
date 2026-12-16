@@ -257,24 +257,41 @@ class Application:
             run={'status':'retrying' if auto else 'failed','day':run['day'],'message':'Подборка задержалась, повторим сама' if auto else 'Не получилось. Нажмите «Подобрать ещё» ещё раз чуть позже.'}
         busy={m['id']:(self.store.active_job(m['id']) or {}).get('task') for m in materials+series}
         from .cover import style_of,STYLES
+        from .series import own_style
+        from .posters import LAYOUTS
         from .morning import MANNERS
         import hashlib
         def arguments_fresh(m):
             a=(m.get('pick') or {}).get('arguments') or {}
             return bool(a) and a.get('body_sha')==hashlib.sha256(m['body'].encode()).hexdigest()
-        view=lambda m:{k:m.get(k) for k in ('id','revision','title','body','kk_body','en_body','origin_url','category','status','created_at','pick')}|{'cover_style':'series' if (m.get('pick') or {}).get('cover_file') else style_of(m),'rewriting':busy[m['id']] in ('simpler','rephrase'),'checking':busy[m['id']]=='arguments','arguments_fresh':arguments_fresh(m),'reel':self.reels.list_view('pick',m['id']),'translating':busy[m['id']]=='translate_pick','delivering':busy[m['id']]=='deliver_pick'}
+        view=lambda m:{k:m.get(k) for k in ('id','revision','title','body','kk_body','en_body','origin_url','category','status','created_at','pick')}|{'cover_style':own_style(m) or style_of(m),'rewriting':busy[m['id']] in ('simpler','rephrase'),'checking':busy[m['id']]=='arguments','arguments_fresh':arguments_fresh(m),'reel':self.reels.list_view('pick',m['id']),'translating':busy[m['id']]=='translate_pick','delivering':busy[m['id']]=='deliver_pick'}
         targets=[{'platform':a['platform'],'name':a.get('remote_name') or a['name']} for a in self.pick_targets()]
         blocks=[{**b,'posts':[view(m) for m in b['posts']]} for b in group(series)]
         return {'waiting':[view(m) for m in waiting],'chosen':[view(m) for m in chosen],'series':blocks,'run':run,'schedule':self.scheduler.status()['schedule'],'targets':targets,'ai_note':AI_NOTE,'publish_langs':self.store.setting('publish_langs',['ru']),
-                'manners':{k:v[0] for k,v in MANNERS.items()},'covers':STYLES}
-    def next_pick_cover(self,id,revision):
-        """«Другая обложка»: следующая раскладка по кругу; текст поста не меняется."""
-        from .cover import style_of,next_style
+                'manners':{k:v[0] for k,v in MANNERS.items()},'covers':{**STYLES,**LAYOUTS}}
+    def _cover_pick(self,id):
         m=self.store.get(id)
         if not m.get('pick'):raise ValueError('Это не пост подборки')
-        if m['pick'].get('cover_file'):raise ValueError('У поста серии своя обложка')
+        if m['status']=='approved':raise ValueError('Пост уже выбран для публикации')
+        return m
+    def pick_cover_form(self,id):
+        from .posters import form
+        m=self.store.get(id);spec=(m.get('pick') or {}).get('cover_spec')
+        return {'fields':form(m['title'],spec),'chosen':bool(spec)}
+    def choose_pick_cover(self,id,revision,spec):
+        """«Пересобрать обложку»: выбранный вариант становится своей обложкой поста; текст поста не меняется."""
+        from .posters import chosen
+        m=self._cover_pick(id)
         if self.store.active_job(id):raise Conflict('Дождитесь, пока закончится текущее действие')
-        return self.store.update_pick(id,revision,{'pick':{**m['pick'],'cover':next_style(style_of(m))}})
+        if revision!=m['revision']:raise Conflict('Пост изменился в другом окне, обновите страницу')
+        return self.store.update_pick(id,revision,{'pick':{**m['pick'],**chosen(self.store,id,m['pick'],m['title'],spec)}})
+    def restore_pick_cover(self,id,revision):
+        m=self._cover_pick(id);pick=dict(m['pick'])
+        if self.store.active_job(id):raise Conflict('Дождитесь, пока закончится текущее действие')
+        if not pick.pop('cover_spec',None):raise ValueError('Обложку этого поста не пересобирали')
+        before=pick.pop('cover_before',None);pick.pop('cover_file',None);pick.pop('cover_title',None)
+        if before:pick['cover_file']=before
+        return self.store.update_pick(id,revision,{'pick':pick})
     def start_simpler(self,id,revision):
         return self.start_rephrase(id,revision,'simpler')
     def _pick_job(self,id,revision,task,message):
@@ -403,11 +420,11 @@ class Application:
         """Instagram cover preview: exactly the picture start_pick_delivery will render for this title."""
         import base64
         from .cover import render_cover,style_of
-        from .series import cover_jpeg
+        from .series import cover_jpeg,own_style
         m=self.store.get(id)
         if not m.get('pick'):raise KeyError(id)
         own=cover_jpeg(self.store,m)
-        if own is not None:return {'id':id,'title':m['title'],'style':'series','image':'data:image/jpeg;base64,'+base64.b64encode(own).decode()}
+        if own is not None:return {'id':id,'title':m['title'],'style':own_style(m),'image':'data:image/jpeg;base64,'+base64.b64encode(own).decode()}
         title=m['title'];style=style_of(m);key=(title,style);cache=self.__dict__.setdefault('_cover_cache',{})
         if key not in cache:
             if len(cache)>=24:cache.pop(next(iter(cache)))
@@ -855,15 +872,17 @@ class Application:
             if path=='/api/personal':
                 if method=='GET':
                     from .cover import STYLES as COVER_STYLES
+                    from .posters import LAYOUTS
                     targets=[{'platform':x['platform'],'name':x.get('remote_name') or x['name']} for x in self.pick_targets()]
                     listed=self.personal.list(lambda pid:(self.store.active_job(pid) or {}).get('task'))
                     self.reels.lists('personal',listed['drafts']+listed['published']+[p for b in listed['series'] for p in b['posts']])
-                    return 200,listed|{'covers':COVER_STYLES,'targets':targets,'publish_langs':self.store.setting('publish_langs',['ru'])}
+                    return 200,listed|{'covers':{**COVER_STYLES,**LAYOUTS},'targets':targets,'publish_langs':self.store.setting('publish_langs',['ru'])}
                 if method=='POST':return 200,self.personal.create(data.get('body',data.get('text')),data.get('title',''))
             if len(parts)==4 and parts[:2]==['api','personal'] and method=='GET':
                 if parts[3]=='cover':return 200,self.personal.cover(parts[2])
                 if parts[3]=='attachment':return 200,self.personal.attachment(parts[2])
                 if parts[3]=='cover-params':return 200,self.personal.cover_params(parts[2])
+                if parts[3]=='cover-form':return 200,self.personal.cover_form(parts[2])
             if len(parts)==4 and parts[:2]==['api','personal'] and method=='POST':
                 revision=data.get('revision')
                 if parts[3]=='edit':
@@ -885,13 +904,15 @@ class Application:
                 if parts[3]=='retry':
                     self.personal.retry_delivery(parts[2],data.get('platform'));return 202,self.deliver_personal(parts[2],[data.get('platform')])
                 if parts[3]=='cover':return 200,self.personal.rebuild_cover(parts[2],data.get('changes'))
-                if parts[3]=='next-cover':
+                if parts[3]=='cover-options':return 200,self.personal.cover_options(parts[2],data)
+                if parts[3] in ('cover-choose','cover-restore'):
                     if self.store.active_job(parts[2]):raise Conflict('Дождитесь, пока закончится перевод или отправка')
-                    return 200,self.personal.next_cover(parts[2],revision)
+                    return 200,self.personal.choose_cover(parts[2],revision,data.get('spec')) if parts[3]=='cover-choose' else self.personal.restore_cover(parts[2],revision)
             if path=='/api/picks':
                 if method=='GET':return 200,self.picks_view()
                 if method=='POST':return 202,self.start_more_picks()
             if len(parts)==4 and parts[:2]==['api','picks'] and parts[3]=='cover' and method=='GET':return 200,self.pick_cover(parts[2])
+            if len(parts)==4 and parts[:2]==['api','picks'] and parts[3]=='cover-form' and method=='GET':return 200,self.pick_cover_form(parts[2])
             if len(parts)==4 and parts[:2]==['api','picks'] and parts[3]=='attachment' and method=='GET':
                 from .series import attachment
                 return 200,attachment(self.store,self.store.get(parts[2]))
@@ -907,7 +928,11 @@ class Application:
                 if parts[3]=='arguments':return 202,self.start_arguments(parts[2],revision,data.get('deep',False))
                 if parts[3]=='arguments-apply':return 200,self.apply_arguments(parts[2],revision)
                 if parts[3]=='dismiss':return 200,self.dismiss_pick(parts[2],revision)
-                if parts[3]=='cover':return 200,self.next_pick_cover(parts[2],revision)
+                if parts[3]=='cover-options':
+                    from .posters import options
+                    self._cover_pick(parts[2]);return 200,options(self.store,parts[2],data)
+                if parts[3]=='cover-choose':return 200,self.choose_pick_cover(parts[2],revision,data.get('spec'))
+                if parts[3]=='cover-restore':return 200,self.restore_pick_cover(parts[2],revision)
                 if parts[3]=='translate':return 202,self.translate_pick(parts[2])
                 if parts[3]=='edit':return 200,self.edit_pick(parts[2],revision,data.get('lang','ru'),data.get('title'),data.get('body'))
             if path=='/api/daily':
@@ -1055,7 +1080,7 @@ def make_handler(app):
                     return self.send(404,{"error":"Файл не найден"})
                 ctype="text/javascript; charset=utf-8" if m.group(3)=="js" else "text/css; charset=utf-8"
                 return self.send(200,file.read_bytes(),ctype)
-            if self.command=="GET" and path in ("/","/app.js","/projects.js","/release.js","/decisions.js","/picks.js","/plan.js","/personal.js","/reels.js","/style.css"):
+            if self.command=="GET" and path in ("/","/app.js","/projects.js","/release.js","/decisions.js","/picks.js","/plan.js","/personal.js","/covers.js","/reels.js","/style.css"):
                 filename={" /":"index.html"}.get(" "+path) if path=="/" else path[1:]
                 file=STATIC/filename
                 if not file.exists(): return self.send(404,{"error":"Файл не найден"})

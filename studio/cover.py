@@ -2,7 +2,8 @@
 
 Рисует сама macOS (AppKit через osascript), без сторонних библиотек. Раскладки разные по
 настроению (ночь, газета, сигнал, параграф, тетрадь, две половины), чтобы лента не выглядела
-однотипной; раскладку поста хранит pick.cover, у старых постов она выводится из id.
+однотипной; раскладку поста хранит pick.cover, у старых постов она выводится из id. Новые посты получают
+образ из posters.py («образ:палитра»), эти шесть остаются у прежних постов и про запас.
 """
 import hashlib
 import re
@@ -114,17 +115,13 @@ function run(argv) {
 
 def style_of(material):
     """The cover layout of a post: its own pick.cover, or a stable choice from its id for older posts."""
+    from .posters import is_auto
     chosen = ((material or {}).get('pick') or {}).get('cover')
-    if chosen in STYLES:
+    if chosen in STYLES or is_auto(chosen):
         return chosen
     seed = str((material or {}).get('id') or (material or {}).get('title') or '')
     keys = list(STYLES)
     return keys[int(hashlib.sha1(seed.encode()).hexdigest(), 16) % len(keys)] if seed else DEFAULT_STYLE
-
-
-def next_style(current):
-    keys = list(STYLES)
-    return keys[(keys.index(current) + 1) % len(keys)] if current in STYLES else keys[0]
 
 
 _EMOJI = re.compile('[\U0001F000-\U0001FAFF☀-➿️‍←-⇿⬀-⯿]')
@@ -139,6 +136,12 @@ def render_cover(title, label=LABEL, style=DEFAULT_STYLE):
     text = clean_title(title)
     if not text:
         raise ValueError('Для обложки нужен заголовок')
+    from . import posters
+    if posters.is_auto(style):       # новые посты: образ и палитра из posters.py
+        try:
+            return posters.render_auto(text, style)
+        except ValueError:
+            style = DEFAULT_STYLE    # Chrome недоступен: пост не остаётся без картинки
     with tempfile.TemporaryDirectory() as folder:
         out = Path(folder) / 'cover.jpg'
         script = Path(folder) / 'cover.js'

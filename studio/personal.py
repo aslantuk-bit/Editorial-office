@@ -134,7 +134,8 @@ class PersonalPosts:
         t = self.texts(post)
         return {**post, 'text': t['ru'], 'kk_text': t.get('kk', ''), 'delivering': task == 'deliver_pick',
                 'translating': task == 'translate_personal', 'cover_editable': bool(self._cover_tool(post)),
-                'cover_style': self._drawn_style(post)}
+                'cover_style': self._drawn_style(post), 'cover_chosen': bool(post.get('cover_spec')),
+                'cover_outdated': bool(post.get('cover_spec')) and post.get('cover_title') != (post.get('title') or '')}
 
     def list(self, busy=lambda id: None):
         posts = [self.view(p, busy(p['id'])) for p in self._rows()]
@@ -152,8 +153,9 @@ class PersonalPosts:
 
     # --- правка -----------------------------------------------------------------------------
     def create(self, body, title=''):
-        stamp = now()
-        return self._insert({'id': str(uuid.uuid4()), 'revision': 1, 'status': 'draft', 'title': _title(title), 'body': _body(body),
+        from .posters import assign, used
+        stamp, id = now(), str(uuid.uuid4())
+        return self._insert({'id': id, 'revision': 1, 'status': 'draft', 'cover_style': assign(id, used(self.store)), 'title': _title(title), 'body': _body(body),
                              'kk_title': '', 'kk_body': '', 'langs': ['ru'], 'ai_note': False, 'deliveries': {},
                              'cover': None, 'attachment': None, 'group': None, 'origin': None,
                              'created_at': stamp, 'updated_at': stamp, 'published_at': None, 'url': None})
@@ -309,17 +311,46 @@ class PersonalPosts:
         return {'id': id, 'name': name, 'title': post.get('title') or '', 'style': style,
                 'image': 'data:image/jpeg;base64,' + base64.b64encode(jpeg).decode()}
 
-    def next_cover(self, id, revision):
-        """«Другая обложка»: следующая раскладка по кругу; текст поста не меняется."""
-        from .cover import next_style
+    # --- пересборка обложки (posters.py) ------------------------------------------------------
+    @staticmethod
+    def _cover_open(post):
+        if post['status'] != 'draft':
+            raise ValueError('Обложка меняется только у черновика: верните пост в черновики')
 
+    def cover_form(self, id):
+        from .posters import form
+        post = self.get(id)
+        params = None
+        if self._cover_tool(post):
+            params = self._run_tool(post, ['show', self._cover_key(post)[1]])
+        return {'fields': form(post.get('title'), post.get('cover_spec'), params), 'chosen': bool(post.get('cover_spec'))}
+
+    def cover_options(self, id, data):
+        from .posters import options
+        self._cover_open(self.get(id))
+        return options(self.store, id, data)
+
+    def choose_cover(self, id, revision, spec):
+        from .posters import chosen
+        post = self.get(id)
+        self._cover_open(post)
+        if revision != post['revision']:
+            raise Conflict('Пост изменился в другом окне, обновите страницу')
+        new = chosen(self.store, id, {**post, 'cover_file': post.get('cover')}, post.get('title') or '', spec)
+        new['cover'] = new.pop('cover_file')
+
+        def mutate(current):
+            self._cover_open(current)
+            current.update(new)
+        return self.view(self._change(id, revision, mutate))
+
+    def restore_cover(self, id, revision):
         def mutate(post):
-            if post['status'] != 'draft':
-                raise ValueError('Обложка меняется только у черновика')
-            style = self._drawn_style(post)
-            if not style:
-                raise ValueError('У поста своя обложка' if post.get('cover') else 'Для обложки нужен заголовок')
-            post['cover_style'] = next_style(style)
+            self._cover_open(post)
+            if not post.pop('cover_spec', None):
+                raise ValueError('Обложку этого поста не пересобирали')
+            post['cover'] = post.pop('cover_before', None)
+            post.pop('cover_title', None)
         return self.view(self._change(id, revision, mutate))
 
     def attachment(self, id):
@@ -330,6 +361,8 @@ class PersonalPosts:
     @staticmethod
     def _cover_key(post):
         """(папка в data/series, ключ для сборщика): у поста серии — серия и номер, у отдельного — папка файла и id."""
+        if post.get('cover_spec'):
+            return None, None       # обложка пересобрана: сборщик серии её не трогает
         g = post.get('group') or {}
         if g.get('slug'):
             return g['slug'], str(g.get('order', 0))

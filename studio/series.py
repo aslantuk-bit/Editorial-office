@@ -33,6 +33,12 @@ def series_file(store, rel):
     return path
 
 
+def own_style(material):
+    """Метка своей обложки для карточки: 'series' у готовой, путь файла у пересобранной; None, если рисуется по заголовку."""
+    pick = (material or {}).get('pick') or {}
+    return pick.get('cover_file') and (pick['cover_file'] if pick.get('cover_spec') else 'series')
+
+
 def cover_jpeg(store, material):
     """Bytes of the series cover, or None when the post has no cover of its own."""
     rel = ((material or {}).get('pick') or {}).get('cover_file')

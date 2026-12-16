@@ -127,7 +127,7 @@ class MorningTests(unittest.TestCase):
 
     def test_each_morning_post_gets_its_own_manner_and_cover(self):
         from studio.morning import MANNERS
-        from studio.cover import STYLES
+        from studio.posters import is_auto
         class Chooser(Fake):
             def complete(self, messages, schema=None):
                 if schema['required'] == ['picks']:
@@ -139,8 +139,9 @@ class MorningTests(unittest.TestCase):
         ids = self.service(writer=w, selector=Chooser()).run('2026-12-02', 'run1')['material_ids']
         picks = [self.store.get(i)['pick'] for i in ids]
         self.assertEqual(len({p['manner'] for p in picks}), 3);self.assertIn('cold', [p['manner'] for p in picks])
-        self.assertEqual(len({p['cover'] for p in picks}), 3)
-        self.assertTrue(all(p['manner'] in MANNERS and p['cover'] in STYLES for p in picks))
+        for part in (0, 1):      # в одном утре не повторяются ни образ, ни цвет
+            self.assertEqual(len({p['cover'].split(':')[part] for p in picks}), 3)
+        self.assertTrue(all(p['manner'] in MANNERS and is_auto(p['cover']) for p in picks))
 
     def test_next_morning_avoids_recent_manners_and_covers(self):
         svc = self.service()
@@ -149,7 +150,7 @@ class MorningTests(unittest.TestCase):
                                'published_at': datetime.now(timezone.utc).isoformat(), 'source_id': f'm{i}'} for i in range(4)})
         second = [self.store.get(i)['pick'] for i in self.service().run('2026-12-03', 'run2')['material_ids']]
         self.assertFalse({p['manner'] for p in first} & {p['manner'] for p in second})
-        self.assertFalse({p['cover'] for p in first} & {p['cover'] for p in second})
+        self.assertFalse({p['cover'].split(':')[0] for p in first} & {p['cover'].split(':')[0] for p in second})
 
     def test_manner_reaches_the_writer_prompt(self):
         from studio.morning import MANNERS
@@ -227,17 +228,27 @@ class PicksAPITests(unittest.TestCase):
             s2, r2 = self.app.dispatch('GET', '/api/picks/' + m['id'] + '/cover', {})
         self.assertEqual((s1, r1['title'], r1['image']), (200, m['title'], 'data:image/jpeg;base64,anBlZw=='))
         self.assertEqual(r2, r1);draw.assert_called_once_with(m['title'], style=m['cover_style'])
-    def test_other_cover_changes_layout_and_redraws(self):
+    def test_rebuilt_cover_becomes_own_cover_and_can_be_returned(self):
         from unittest.mock import patch
-        from studio.cover import next_style
         self.app.dispatch('POST', '/api/picks', {});self.app.executor.submit(lambda: None).result()
-        m = self.app.dispatch('GET', '/api/picks', {})[1]['waiting'][0]
-        status, changed = self.app.dispatch('POST', '/api/picks/' + m['id'] + '/cover', {'revision': m['revision']})
-        self.assertEqual((status, changed['pick']['cover']), (200, next_style(m['cover_style'])))
-        self.assertEqual((changed['body'], changed['title']), (m['body'], m['title']))
-        with patch('studio.cover.render_cover', return_value=b'jpeg') as draw:
-            r = self.app.dispatch('GET', '/api/picks/' + m['id'] + '/cover', {})[1]
-        draw.assert_called_once_with(m['title'], style=changed['pick']['cover']);self.assertEqual(r['style'], changed['pick']['cover'])
+        m = self.app.dispatch('GET', '/api/picks', {})[1]['waiting'][0];url = '/api/picks/' + m['id']
+        form = self.app.dispatch('GET', url + '/cover-form', {})[1]
+        self.assertFalse(form['chosen']);self.assertTrue(form['fields']['h1'])
+        with patch('studio.posters._shoot', return_value=b'sheet') as shoot:
+            status, r = self.app.dispatch('POST', url + '/cover-options', {'fields': {**form['fields'], 'hero': '42'}, 'page': 0})
+        self.assertEqual((status, len(r['specs']), shoot.call_count), (200, 9, 1))
+        with patch('studio.posters._shoot', return_value=b'chosen'):
+            status, changed = self.app.dispatch('POST', url + '/cover-choose', {'revision': m['revision'], 'spec': r['specs'][4]})
+            self.assertEqual(self.app.dispatch('POST', url + '/cover-choose', {'revision': m['revision'], 'spec': r['specs'][4]})[0], 409)
+        self.assertEqual((status, changed['pick']['cover_spec'], changed['title'], changed['body']), (200, r['specs'][4], m['title'], m['body']))
+        with patch('studio.cover.render_cover', side_effect=AssertionError('не рисовать')):
+            got = self.app.dispatch('GET', url + '/cover', {})[1]
+        view = next(x for x in self.app.dispatch('GET', '/api/picks', {})[1]['waiting'] if x['id'] == m['id'])
+        self.assertEqual((got['image'], got['style']), ('data:image/jpeg;base64,Y2hvc2Vu', view['cover_style']))   # карточка перечитает
+        from studio.series import cover_jpeg
+        self.assertEqual(cover_jpeg(self.store, self.store.get(m['id'])), b'chosen')                               # это же уйдёт на площадки
+        status, back = self.app.dispatch('POST', url + '/cover-restore', {'revision': changed['revision']})
+        self.assertEqual(status, 200);self.assertEqual({k for k in back['pick'] if k.startswith('cover_')}, set())
     def test_plan_routes(self):
         from datetime import timedelta
         from studio.plan import local_now
