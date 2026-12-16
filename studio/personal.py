@@ -327,13 +327,22 @@ class PersonalPosts:
         path = self._series_file(self.get(id).get('attachment'))
         return {'name': path.name, 'data': 'data:application/pdf;base64,' + base64.b64encode(path.read_bytes()).decode()}
 
-    def _cover_tool(self, post):
-        """Сборщик обложек серии: data/series/<slug>/series.json → cover_tool (скрипт серии)."""
-        from .series import files_dir
+    @staticmethod
+    def _cover_key(post):
+        """(папка в data/series, ключ для сборщика): у поста серии — серия и номер, у отдельного — папка файла и id."""
         g = post.get('group') or {}
-        if not g.get('slug') or not post.get('cover'):
+        if g.get('slug'):
+            return g['slug'], str(g.get('order', 0))
+        folder, _, name = (post.get('cover') or '').partition('/')
+        return (folder, post['id']) if name else (None, None)
+
+    def _cover_tool(self, post):
+        """Сборщик обложек: data/series/<папка>/series.json → cover_tool (скрипт серии или отдельных плакатов)."""
+        from .series import files_dir
+        slug, _ = self._cover_key(post)
+        if not slug or not post.get('cover'):
             return None
-        conf = files_dir(self.store) / g['slug'] / 'series.json'
+        conf = files_dir(self.store) / slug / 'series.json'
         try:
             tool = Path(json.loads(conf.read_text(encoding='utf-8'))['cover_tool'])
         except (OSError, ValueError, KeyError, TypeError):
@@ -355,7 +364,7 @@ class PersonalPosts:
 
     def cover_params(self, id):
         post = self.get(id)
-        params = self._run_tool(post, ['show', str(post['group']['order'])])
+        params = self._run_tool(post, ['show', self._cover_key(post)[1]])
         return {k: params[k] for k in COVER_FIELDS if k in params} | {'kind': params.get('kind')}
 
     def rebuild_cover(self, id, changes):
@@ -367,7 +376,7 @@ class PersonalPosts:
             raise ValueError('У этого поста обложку пересобрать нельзя: нет сборщика серии')
         path = self._series_file(post['cover'])
         fresh = path.with_name(path.stem + '.new.jpg')
-        params = self._run_tool(post, ['build', str(post['group']['order']), str(fresh)], json.dumps(changes, ensure_ascii=False))
+        params = self._run_tool(post, ['build', self._cover_key(post)[1], str(fresh)], json.dumps(changes, ensure_ascii=False))
         path.replace(path.with_name(path.stem + '.prev.jpg')) if path.exists() else None
         fresh.replace(path)
         self._change(id, None, lambda p: None)   # новая ревизия: карточки перечитают обложку

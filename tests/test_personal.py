@@ -339,6 +339,28 @@ else:
         _, own = self.call('POST', '/api/personal', {'body': 'Без серии'})
         self.assertEqual(self.call('POST', f"/api/personal/{own['id']}/cover", {'changes': {'h1': 'x'}})[0], 422)
 
+    def test_single_post_with_poster_is_rebuilt_by_its_folder_tool(self):
+        from studio.series import files_dir
+        _, own = self.call('POST', '/api/personal', {'title': 'Отдельный', 'body': 'Текст'})
+        folder = files_dir(self.store) / 'lichnoe';folder.mkdir(parents=True)
+        (folder / 'a.jpg').write_bytes(b'\xff\xd8old')
+        self.app.personal._change(own['id'], None, lambda p: p.update(cover='lichnoe/a.jpg'))
+        view = self.call('GET', '/api/personal')[1]['drafts'][0]
+        self.assertFalse(view['cover_editable'])                            # сборщика в папке ещё нет
+        tool = folder / 'poster.py'
+        tool.write_text('''import json,sys
+from pathlib import Path
+if sys.argv[1]=='show':print(json.dumps({'kind':'hero','h1':sys.argv[2]}))
+else:
+    ch=json.loads(sys.stdin.read());Path(sys.argv[3]).write_bytes(b'\\xff\\xd8'+sys.argv[2].encode());print(json.dumps({'kind':'hero',**ch}))
+''')
+        (folder / 'series.json').write_text(json.dumps({'cover_tool': str(tool)}))
+        self.assertTrue(self.call('GET', '/api/personal')[1]['drafts'][0]['cover_editable'])
+        self.assertEqual(self.call('GET', f"/api/personal/{own['id']}/cover-params")[1]['h1'], own['id'])
+        self.assertEqual(self.call('POST', f"/api/personal/{own['id']}/cover", {'changes': {'h1': 'Новый'}})[1]['h1'], 'Новый')
+        self.assertEqual((folder / 'a.jpg').read_bytes(), b'\xff\xd8' + own['id'].encode())
+        self.assertEqual((folder / 'a.prev.jpg').read_bytes(), b'\xff\xd8old')
+
 
 if __name__ == '__main__':
     unittest.main()
