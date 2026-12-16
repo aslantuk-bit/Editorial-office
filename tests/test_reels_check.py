@@ -116,9 +116,11 @@ class ReelsCheckTests(unittest.TestCase):
         self.assertEqual(check_script(s, ''), [])
 
     def test_scene_text_limits(self):
-        s = one('hook', 'а' * 61, 'а')
+        # 60 знаков для hook — ориентир; небольшой перебор (до 78) не останавливает сборку, явный — останавливает
+        s = one('hook', 'а' * 79, 'а')
         self.assertIn('Слишком длинно', check_script(s, 'а')[0]['error'])
-        self.assertEqual(check_script(one('hook', 'а' * 60, 'а'), 'а'), [])
+        self.assertEqual(check_script(one('hook', 'а' * 78, 'а'), 'а'), [])
+        self.assertEqual(check_script(one('hook', 'а' * 61, 'а'), 'а'), [])
         self.assertEqual(SCENE_LIMITS['quote'], 260)
 
     def test_article_refs_after_dot_are_numbers(self):

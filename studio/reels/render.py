@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from . import looks
 from .templates import WIDTH, atlas_html
 import json
 
@@ -111,8 +112,10 @@ def _between(a, b):
     return f"between(t,{(round(a * FPS) - 0.5) / FPS:.4f},{(round(b * FPS) - 0.5) / FPS:.4f})"
 
 
-def compose(atlas: Path, layers, durations, wavs, out: Path) -> float:
-    """Собирает MP4 из атласа и WAV сцен; возвращает длительность ролика в секундах."""
+def compose(atlas: Path, layers, durations, wavs, out: Path, look='static') -> float:
+    """Собирает MP4 из атласа и WAV сцен; возвращает длительность ролика в секундах.
+    look — оформление: static (по умолчанию), cartoon или kinetic (анимация в looks.py)."""
+    xfade = XFADE if look == 'static' else looks.XFADE[look]
     n = len(durations)
     if n == 0 or len(wavs) != n:
         raise ValueError('Звук не совпадает со сценами')
@@ -122,10 +125,33 @@ def compose(atlas: Path, layers, durations, wavs, out: Path) -> float:
         bounds.append(round(total * FPS))
     if any(b <= a for a, b in zip(bounds, bounds[1:])):
         raise ValueError('Сцена без длительности')
-    tail = math.ceil(XFADE * FPS)
+    tail = math.ceil(xfade * FPS)
     lengths = [bounds[i + 1] - bounds[i] + (tail if i < n - 1 else 0) for i in range(n)]
 
     graph = [f'[0:v]split={len(layers)}' + ''.join(f'[u{k}]' for k in range(len(layers)))]
+    for k, layer in enumerate(layers):
+        if layer.get('file'):
+            graph.append(f'[u{k}]nullsink')      # слой-иллюстрация берётся из файла, а не из атласа
+    files = []      # иллюстрации оформлений: отдельные входы ffmpeg после атласа и звука
+    for layer in layers:
+        if layer.get('file') and layer['file'] not in files:
+            files.append(layer['file'])
+    pool = {}
+    for f in files:
+        n_use = sum(1 for l in layers if l.get('file') == f)
+        idx = files.index(f) + 2
+        graph.append(f'[{idx}:v]split={n_use}' + ''.join(f'[a{idx}_{u}]' for u in range(n_use)))
+        pool[f] = [f'a{idx}_{u}' for u in range(n_use)]
+    made = []
+
+    def asset(layer, chain, crop, fmt):
+        """Поток иллюстрации сцены: цепочка по одному кадру, затем повтор на длину сцены (и обрезка crop)."""
+        label = pool[layer['file']].pop(0)
+        out = f'as{len(made)}'
+        made.append(out)
+        graph.append(f"[{label}]{chain},format={fmt},loop=loop=-1:size=1:start=0,settb=1/{FPS},setpts=N,"
+                     f"trim=end_frame={lengths[layer['scene']]}" + (f',{crop}' if crop else '') + f'[{out}]')
+        return out
 
     def still(k, layer, fmt):
         frames = lengths[layer['scene']]
@@ -136,6 +162,9 @@ def compose(atlas: Path, layers, durations, wavs, out: Path) -> float:
     scenes = []
     for i in range(n):
         mine = [(k, l) for k, l in enumerate(layers) if l['scene'] == i]
+        if look != 'static':
+            scenes.append(looks.scene_filters(look, i, mine, graph, still, lengths[i], bounds[i] / FPS, FPS, asset))
+            continue
         by = {l['name']: (k, l) for k, l in mine}
         if 'bg' not in by:
             raise ValueError('Нет фона сцены')
@@ -171,7 +200,8 @@ def compose(atlas: Path, layers, durations, wavs, out: Path) -> float:
     video = scenes[0]
     for i in range(1, n):
         label = f'x{i}'
-        graph.append(f'[{video}][{scenes[i]}]xfade=transition=fade:duration={XFADE}:offset={bounds[i] / FPS:.6f}[{label}]')
+        kind = 'fade' if look == 'static' else looks.TRANSITIONS[look][(i - 1) % len(looks.TRANSITIONS[look])]
+        graph.append(f'[{video}][{scenes[i]}]xfade=transition={kind}:duration={xfade}:offset={bounds[i] / FPS:.6f}[{label}]')
         video = label
     graph.append(f'[{video}]format=yuv420p[vout]')
 
@@ -182,6 +212,7 @@ def compose(atlas: Path, layers, durations, wavs, out: Path) -> float:
         mastered = Path(tmp) / 'mastered.wav'
         master_audio(track, mastered, draft=out.stem.startswith('draft'))
         args = [FFMPEG, '-v', 'error', '-y', '-i', str(atlas), '-i', str(mastered),
+                *[a for f in files for a in ('-i', str(looks.ASSETS / f))],
                 '-filter_complex', ';'.join(graph), '-map', '[vout]', '-map', '1:a',
                 '-c:v', 'libx264', '-preset', 'medium', '-crf', '20', '-pix_fmt', 'yuv420p', '-r', str(FPS),
                 '-c:a', 'aac', '-b:a', AUDIO_BITRATE, '-ar', str(RATE), '-t', f'{bounds[-1] / FPS:.6f}',
@@ -255,7 +286,9 @@ def render(script, wavs, durations, style, folder: Path, name: str) -> dict:
         tmp = Path(tmp)
         atlas = _shoot_atlas(html, height, tmp)
         video = tmp / f'{name}.mp4'
-        seconds = compose(atlas, layers, durations, wavs, video)
+        look = (style or {}).get('look')
+        look = look if look in ('cartoon', 'kinetic') else 'static'
+        seconds = compose(atlas, layers, durations, wavs, video, **({} if look == 'static' else {'look': look}))
         poster = tmp / f'{name}-poster.jpg'
         _run([FFMPEG, '-v', 'error', '-y', '-ss', f'{min(POSTER_AT, seconds / 2):.3f}', '-i', str(video), '-frames:v', '1',
               '-q:v', '2', str(poster)], FFMPEG_TIMEOUT)

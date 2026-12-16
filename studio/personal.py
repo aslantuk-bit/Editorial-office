@@ -61,6 +61,7 @@ def _join(title, body, note):
 class PersonalPosts:
     def __init__(self, store):
         self.store = store
+        self._drawn = {}   # (заголовок, раскладка) -> JPEG нарисованной обложки
         with store.connect() as con:
             con.execute('CREATE TABLE IF NOT EXISTS personal_posts(id TEXT PRIMARY KEY, data TEXT NOT NULL)')
         self._upgrade()
@@ -132,7 +133,8 @@ class PersonalPosts:
     def view(self, post, task=None):
         t = self.texts(post)
         return {**post, 'text': t['ru'], 'kk_text': t.get('kk', ''), 'delivering': task == 'deliver_pick',
-                'translating': task == 'translate_personal', 'cover_editable': bool(self._cover_tool(post))}
+                'translating': task == 'translate_personal', 'cover_editable': bool(self._cover_tool(post)),
+                'cover_style': self._drawn_style(post)}
 
     def list(self, busy=lambda id: None):
         posts = [self.view(p, busy(p['id'])) for p in self._rows()]
@@ -254,7 +256,8 @@ class PersonalPosts:
                 'kk_body': markdown_to_plain(post.get('kk_body') or ''),
                 'no_ai_note': not post.get('ai_note'),
                 'pick': {'kk_title': post.get('kk_title') or '', 'langs': post.get('langs') or ['ru'],
-                         'deliveries': post.get('deliveries') or {}, 'cover_file': post.get('cover')}}
+                         'deliveries': post.get('deliveries') or {}, 'cover_file': post.get('cover'),
+                         'cover': post.get('cover_style')}}
 
     def set_delivery(self, id, platform, record):
         def mutate(post):
@@ -277,11 +280,47 @@ class PersonalPosts:
         from .series import series_file
         return series_file(self.store, rel)
 
+    def _drawn_style(self, post):
+        """Раскладка нарисованной обложки; None, если у поста своя обложка или нет заголовка."""
+        from .cover import clean_title, style_of
+        if post.get('cover') or not clean_title(post.get('title')):
+            return None
+        return style_of({'id': post['id'], 'pick': {'cover': post.get('cover_style')}})
+
     def cover(self, id):
-        """Обложка поста из перенесённой серии (файл в data/series), как data URL."""
+        """Обложка поста как data URL: свой файл (data/series) или нарисованная по заголовку.
+        Нарисованная та же, что уйдёт на площадки: отправка берёт заголовок и раскладку отсюда же."""
         import base64
-        path = self._series_file(self.get(id).get('cover'))
-        return {'id': id, 'name': path.name, 'image': 'data:image/jpeg;base64,' + base64.b64encode(path.read_bytes()).decode()}
+        post = self.get(id)
+        style = self._drawn_style(post)
+        if style:
+            from .cover import render_cover
+            key = (post['title'], style)
+            jpeg = self._drawn.get(key)
+            if jpeg is None:
+                jpeg = render_cover(post['title'], style=style)
+                if len(self._drawn) >= 24:
+                    self._drawn.clear()
+                self._drawn[key] = jpeg
+            name = 'oblozhka.jpg'
+        else:
+            path = self._series_file(post.get('cover'))
+            name, jpeg = path.name, path.read_bytes()
+        return {'id': id, 'name': name, 'title': post.get('title') or '', 'style': style,
+                'image': 'data:image/jpeg;base64,' + base64.b64encode(jpeg).decode()}
+
+    def next_cover(self, id, revision):
+        """«Другая обложка»: следующая раскладка по кругу; текст поста не меняется."""
+        from .cover import next_style
+
+        def mutate(post):
+            if post['status'] != 'draft':
+                raise ValueError('Обложка меняется только у черновика')
+            style = self._drawn_style(post)
+            if not style:
+                raise ValueError('У поста своя обложка' if post.get('cover') else 'Для обложки нужен заголовок')
+            post['cover_style'] = next_style(style)
+        return self.view(self._change(id, revision, mutate))
 
     def attachment(self, id):
         import base64

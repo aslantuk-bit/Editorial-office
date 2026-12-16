@@ -214,6 +214,7 @@ body.plan-dragging .plan-slot:not(.past):not(.filled){border-color:#7b61ff;backg
 .reel-field{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--muted)}.reel-field textarea,.reel-field input{font:inherit;font-size:14px;color:var(--ink,inherit)}
 .reel-rows{display:flex;flex-direction:column;gap:6px}.reel-row{display:grid;grid-template-columns:2fr 1fr 44px 1fr 1fr auto;gap:6px}.reel-row input{min-width:0}
 .reel-check{color:#a33;font-size:13px}
+.reel-look{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12px;color:var(--muted)}.reel-look-btn{font-size:12px;padding:3px 10px;border:1px solid var(--line);border-radius:6px;background:white;cursor:pointer}.reel-look-btn.on{background:#183549;color:white;border-color:#183549}.reel-look-btn:disabled{opacity:.5;cursor:default}
 @media(max-width:800px){.reel-editor-grid{grid-template-columns:1fr}.reel-editor-left{position:static;max-width:270px}}
 .reel-voice-item{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:6px 0}.reel-voice-item audio{max-width:260px;height:32px}
 

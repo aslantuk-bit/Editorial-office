@@ -87,13 +87,30 @@ def _to_wav(src: Path, out: Path, speed: float = 1.0):
     _run([FFMPEG, '-y', '-v', 'error', '-i', str(src), '-af', ','.join(filters), '-ar', '44100', '-ac', '1', '-c:a', 'pcm_s16le', str(out)])
 
 
+DRAFT_VOICES = ('Yuri (Enhanced)', 'Yuri', 'Milena')     # мужской голос, как у чистовой озвучки; Milena — встроенный запасной
+
+
+def draft_voice_name(listing=None) -> str:
+    """Первый установленный голос из DRAFT_VOICES. listing — вывод `say -v ?` (для тестов)."""
+    if listing is None:
+        try:
+            listing = subprocess.run([SAY, '-v', '?'], capture_output=True, text=True, timeout=10).stdout
+        except (OSError, subprocess.SubprocessError):
+            listing = ''
+    names = {re.split(r'\s{2,}', line.strip())[0] for line in listing.splitlines() if line.strip()}
+    return next((n for n in DRAFT_VOICES if n in names), 'Milena')
+
+
 class DraftVoice:
-    """say -v Milena -r 185 -> AIFF -> ffmpeg -> WAV 44,1 кГц моно."""
+    """say -v <Yuri (Enhanced) | Yuri | Milena> -r 185 -> AIFF -> ffmpeg -> WAV 44,1 кГц моно."""
     speed = 1.0
+
+    def __init__(self, name=None):
+        self.name = name or draft_voice_name()
 
     @property
     def cache_key(self):
-        return 'say:Milena:185:44100' + speed_tag(self.speed)
+        return f'say:{self.name}:185:44100' + speed_tag(self.speed)
 
     def synth(self, text: str, out: Path) -> float:
         if not isinstance(text, str) or not text.strip():
@@ -101,7 +118,7 @@ class DraftVoice:
         out = Path(out)
         tmp = _temp(out, '.aiff')
         try:
-            _run([SAY, '-v', 'Milena', '-r', '185', '-o', str(tmp), '--', text])
+            _run([SAY, '-v', self.name, '-r', '185', '-o', str(tmp), '--', text])
             _to_wav(tmp, out, self.speed)
             return duration(out)
         except ValueError:

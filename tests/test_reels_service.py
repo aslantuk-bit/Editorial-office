@@ -220,6 +220,58 @@ class ReelsServiceTests(unittest.TestCase):
         self.assertEqual(edited['status'], 'script')
         self.assertTrue(edited['stale'])
 
+    def test_look_defaults_to_static_and_is_passed_to_render(self):
+        styles = []
+        real = self.app.reels.render
+        self.app.reels.render = lambda script, wavs, durs, style, folder, name: (styles.append(style.get('look')), real(script, wavs, durs, style, folder, name))[1]
+        self.app.reels.start_make('personal', self.pid)
+        self.wait()
+        v = self.app.reels.view('personal', self.pid)
+        self.assertEqual((v['look'], v['built']['look'], styles), ('static', 'static', ['static']))
+
+    def test_look_change_marks_built_video_stale_and_next_build_uses_it(self):
+        self.app.reels.start_make('personal', self.pid)
+        self.wait()
+        v = self.app.reels.set_look('personal', self.pid, 'cartoon')
+        self.assertEqual((v['look'], v['stale']), ('cartoon', True))
+        self.assertEqual(self.app.reels.default_look(), 'cartoon')      # запоминается для новых роликов
+        v = self.app.reels.set_look('personal', self.pid, 'static')
+        self.assertFalse(v['stale'])                                    # вернули прежнее — пересборка не нужна
+        self.app.reels.set_look('personal', self.pid, 'kinetic')
+        self.app.reels.start_render('personal', self.pid, 'draft')
+        self.wait()
+        v = self.app.reels.view('personal', self.pid)
+        self.assertEqual((v['built']['look'], v['stale']), ('kinetic', False))
+
+    def test_old_record_without_look_is_static(self):
+        built = {'script_revision': 1}
+        self.assertFalse(ReelStore.stale({'built': built, 'revision': 1}))
+        self.assertTrue(ReelStore.stale({'built': built, 'revision': 1, 'look': 'cartoon'}))
+        self.assertFalse(ReelStore.stale({'built': {**built, 'look': 'static'}, 'revision': 1, 'look': None}))
+
+    def test_look_route_validates_and_is_guarded(self):
+        self.app.reels.start_make('personal', self.pid)
+        self.wait()
+        status, body = self.app.reels.route('POST', ['api', 'reels', 'personal', self.pid, 'look'], {'look': 'kinetic'})
+        self.assertEqual((status, body['look']), (200, 'kinetic'))
+        for bad in ('neon', None, '', 5):
+            with self.assertRaises(ValueError):
+                self.app.reels.route('POST', ['api', 'reels', 'personal', self.pid, 'look'], {'look': bad})
+        self.assertEqual(self.app.reels.view('personal', self.pid)['look'], 'kinetic')
+        self.app.reels.store.set_status('personal', self.pid, 'published')
+        with self.assertRaises(ValueError):
+            self.app.reels.set_look('personal', self.pid, 'cartoon')
+        self.app.reels.store.set_status('personal', self.pid, 'draft')
+        self.app.store.reserve_job('reel:' + self.pid, dict(id='jl', material_id='reel:' + self.pid, task='reel_render', status='running'))
+        with self.assertRaises(Conflict):
+            self.app.reels.set_look('personal', self.pid, 'cartoon')
+
+    def test_new_reel_takes_last_chosen_look(self):
+        self.app.store.set_setting('reels_look', 'cartoon')
+        self.app.reels.start_make('personal', self.pid)
+        self.wait()
+        self.assertEqual(self.app.reels.view('personal', self.pid)['look'], 'cartoon')
+
     def test_edit_refused_while_job_active(self):
         self.gate = (threading.Event(), threading.Event())
         self.app.reels.start_make('personal', self.pid)
@@ -584,7 +636,7 @@ class ReelsServiceTests(unittest.TestCase):
         self.app.dispatch('POST', '/api/reels/voice/choose', {'engine': 'apple', 'voice_id': 'yuri_enhanced'})
         self.assertEqual(r.neural_voice().cache_key, 'apple:Yuri (Enhanced):s1.10')
         from studio.reels.voice import DraftVoice
-        d = DraftVoice()
+        d = DraftVoice('Milena')
         d.speed = 1.1
         self.assertEqual(d.cache_key, 'say:Milena:185:44100:s1.10')
         self.app.dispatch('POST', '/api/reels/voice/speed', {'speed': 1.0})
@@ -1520,3 +1572,20 @@ class ReelsMinorTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class KkTranslateReasonTests(unittest.TestCase):
+    def test_model_failure_reason_is_named(self):
+        from unittest import mock
+        from studio.reels import service as svc
+        class Fake:
+            def __init__(self, *a, **k): self.errors = ['claude-opus-5-5: MorningError: overloaded_error (529) <- None']
+            def translate(self, post): return {'kk_body': ''}
+        obj = svc.Reels.__new__(svc.Reels)
+        obj.app = mock.Mock()
+        obj.app.schedule_consent.return_value = {}
+        obj.app.model_pair.return_value = (None, None)
+        with mock.patch('studio.morning.MorningPicks', Fake):
+            with self.assertRaises(ValueError) as cm:
+                obj._translate_kk('текст')
+        self.assertIn('overloaded_error', str(cm.exception))

@@ -67,6 +67,7 @@ function makeReels(){
    }
    if(action==='retry'){r.retried=body;return json(route,{id:'j4'},202);}
    if(action==='render'){r.status='rendering';r.busy='reel_render';return json(route,{id:'j2'},202);}
+   if(action==='look'){r.look=body.look;r.stale=!!r.built;return json(route,{...r});}
    if(action==='script'){
     if(body.revision!==r.revision)return json(route,{error:'Ролик изменён'},409);
     r.script=body.script;r.revision+=1;r.stale=!!r.built;r.last=body;return json(route,{...r});
@@ -367,6 +368,13 @@ function makeReels(){
   const left=await editor.locator('.reel-editor-left').boundingBox(),right=await editor.locator('.reel-editor-right').boundingBox();
   assert.ok(left.x<right.x&&right.width>left.width,'плеер слева, сцены справа');
   if(process.env.SHOT)await page.screenshot({path:process.env.SHOT+'-editor.png'});
+  // оформление: по умолчанию «Статичный»; выбор уходит на сервер, ролик помечается устаревшим
+  assert.equal(await editor.locator('[data-reel-look].on').innerText(),'Статичный');
+  assert.deepEqual(await editor.locator('[data-reel-look]').allInnerTexts(),['Статичный','Персонаж','Кинетика']);
+  await editor.locator('[data-reel-look="cartoon"]').click();
+  await editor.locator('[data-reel-look="cartoon"].on').waitFor();
+  assert.ok(calls.some(c=>c.startsWith('POST look {"look":"cartoon"')),'выбор оформления не отправлен');
+  await editor.locator('.reel-note').first().waitFor();
   // правка текста сцены
   const scene=editor.locator('[data-reel-scene="1"]');
   await scene.locator('[data-rv]').fill('Новый голос сцены про штраф.');

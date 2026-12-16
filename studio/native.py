@@ -17,6 +17,29 @@ _SETTINGS='native_accounts';_HOSTS={'telegram':'api.telegram.org','linkedin':'ap
 # Загрузка файлов — отдельный список: через обычный request() (JSON, Bearer) хост загрузки недоступен, а в upload_binary — только эти два.
 _RUPLOAD='rupload.facebook.com';_UPLOAD_HOSTS=(_RUPLOAD,_HOSTS['telegram'])
 
+_META=('graph.facebook.com','graph.instagram.com',_RUPLOAD)
+_SECRETS=re.compile(r'(?:EAA|IGAA|IGQ)[A-Za-z0-9_-]+|access_token=[^&\s]+|[A-Za-z0-9_-]{32,}')
+def _why(response):
+ """Причина отказа Meta одной строкой (код, тип, текст) без токенов; пусто, если ответ не в форме Meta."""
+ try:
+  raw=response.read(65537)
+  value=json.loads(raw) if raw and len(raw)<=65536 else None
+ except Exception:return ''
+ if not isinstance(value,dict):return ''
+ parts=[];e=value.get('error');d=value.get('debug_info')
+ if isinstance(e,dict):
+  code='/'.join(str(e[k]) for k in ('code','error_subcode') if type(e.get(k)) is int)
+  if code:parts.append('код '+code)
+  text=e.get('error_user_msg') or e.get('message')
+  if isinstance(text,str):parts.append(text)
+ if isinstance(d,dict):parts+=[d[k] for k in ('type','message') if isinstance(d.get(k),str)]
+ text=_SECRETS.sub('…',' · '.join(parts)).replace('\r',' ').replace('\n',' ').strip()
+ return ': '+text[:240] if text else ''
+
+def _transient(error):
+ """Сбой на стороне площадки (5xx, обрыв, таймаут) при чтении: можно повторить."""
+ error.transient=True;return error
+
 def _telegram_entity_error(value):
  return isinstance(value,dict) and value.get('ok') is False and isinstance(value.get('description'),str) and "can't parse entities" in value['description'].lower()
 
@@ -76,7 +99,9 @@ def request(host,path,token,payload=None,write=False,write_guard=None):
         value=json.loads(raw) if len(raw)<=65536 else None
        except Exception:value=None
        if _telegram_entity_error(value):raise DeliveryRejected(TELEGRAM_FORMAT_ERROR)
-      raise error('Площадка не подтвердила запрос (HTTP '+str(response.status)+')')
+      why=_why(response) if host in _META else ''
+      failure=error('Площадка не подтвердила запрос (HTTP '+str(response.status)+why+')')
+      raise _transient(failure) if response.status>=500 and error is DeliveryRejected else failure
      length=response.length
      data=response.read(512*1024+1)
      if len(data)>512*1024 or (length is not None and length!=len(data)):raise ValueError()
@@ -92,7 +117,9 @@ def request(host,path,token,payload=None,write=False,write_guard=None):
      if api_error or result.get('ok') is False:raise DeliveryRejected('Площадка отклонила запрос. Проверьте разрешения и токен.')
      return result
  except (DeliveryRejected,DeliveryUnknown):raise
- except Exception:raise outcome('Нет корректного подтверждения от площадки; секреты в журнал не записываются') from None
+ except Exception as e:
+  failure=outcome('Нет корректного подтверждения от площадки ('+type(e).__name__+'); секреты в журнал не записываются')
+  raise (_transient(failure) if outcome is DeliveryRejected else failure) from None
  finally:conn.close()
 
 def upload_binary(host,path,headers,body_path,write_guard=None,prefix=b'',suffix=b''):
@@ -128,7 +155,9 @@ def upload_binary(host,path,headers,body_path,write_guard=None,prefix=b'',suffix
     track(response)
     if not 200<=response.status<300:
      error=DeliveryRejected if response.status in (400,401,403,404,405,413,415,422,429) else outcome
-     raise error('Площадка не приняла файл (HTTP '+str(response.status)+')')
+     why=_why(response) if host in _META else ''
+     failure=error('Площадка не приняла файл (HTTP '+str(response.status)+why+')');failure.status=response.status
+     raise failure
     data=response.read(512*1024+1)
     if len(data)>512*1024:raise ValueError()
     result=json.loads(data.decode('utf-8')) if data else {}
@@ -136,7 +165,7 @@ def upload_binary(host,path,headers,body_path,write_guard=None,prefix=b'',suffix
     if result.get('error') or result.get('ok') is False or result.get('success') is False:raise DeliveryRejected('Площадка отклонила файл. Проверьте разрешения и токен.')
     return result
  except (DeliveryRejected,DeliveryUnknown):raise
- except Exception:raise outcome('Нет корректного подтверждения загрузки; секреты в журнал не записываются') from None
+ except Exception as e:raise outcome('Нет корректного подтверждения загрузки ('+type(e).__name__+'); секреты в журнал не записываются') from None
  finally:conn.close()
 
 def _tg_html(content,footer):
@@ -148,8 +177,14 @@ def _tg_html(content,footer):
 def _via_page(a):return str(a.get('token','')).startswith('EAA')
 
 class NativeClient:
- def __init__(self,accounts,transport=None,write_guard=None,uploader=None):self.accounts=accounts;self._send=transport or request;self._upload=uploader or upload_binary;self.write_guard=write_guard or nullcontext
+ def __init__(self,accounts,transport=None,write_guard=None,uploader=None):self.accounts=accounts;self._send=transport or request;self._upload=uploader or upload_binary;self.write_guard=write_guard or nullcontext;self._pause=time.sleep
  def _call(self,a,method,payload=None,write=False):
+  # Чтение при сбое площадки (5xx, обрыв) повторяется один раз; запись — никогда.
+  try:return self._call_once(a,method,payload,write)
+  except DeliveryRejected as e:
+   if write or not getattr(e,'transient',False):raise
+   self._pause(2);return self._call_once(a,method,payload,write)
+ def _call_once(self,a,method,payload=None,write=False):
   host=_HOSTS[a['platform']]
   # Instagram linked to a Facebook Page publishes with the Page token through the Facebook Graph host.
   if a['platform']=='instagram' and _via_page(a):host=_HOSTS['facebook']
@@ -203,7 +238,8 @@ class NativeClient:
    if not isinstance(usage,list) or len(usage)!=1 or type(usage[0].get('quota_usage')) is not int:raise DeliveryRejected('Не подтверждено разрешение Instagram на публикацию')
    cap=usage[0].get('config',{}).get('quota_total')
    if type(cap) is int and usage[0]['quota_usage']>=cap:raise DeliveryRejected('Достигнут суточный лимит Instagram. Повторите проверку позже.')
-   return {'target':target,'remote_name':str(profile.get('username') or target)[:250]}
+   # Способ входа (не секрет): ролики загружаются в Instagram только при входе через страницу Facebook.
+   return {'target':target,'remote_name':str(profile.get('username') or target)[:250],'login':'facebook' if _via_page(a) else 'instagram'}
   if platform=='facebook':
    page=self._call(a,'me?fields=id,name,category')
    if page.get('id')!=target or not page.get('category'):raise DeliveryRejected('Требуется токен выбранной страницы Facebook, а не личного профиля')
@@ -322,9 +358,14 @@ class NativeClient:
    if isinstance(post_id,dict):return {**post_id,**ident}
   elif platform=='facebook':
    # start only opens an upload session: nothing is public yet, so an ambiguous answer is Rejected, not Unknown (write=False)
-   start=self._call(a,a['target']+'/video_reels',{'upload_phase':'start'},False).get('video_id')
-   if not isinstance(start,str) or not re.fullmatch(r'[0-9]{1,40}',start):raise DeliveryRejected('Facebook не выдал номер видео; ничего не опубликовано')
-   self._rupload(a,'/video-upload/v25.0/'+start,video,size)
+   # Неудачная загрузка ничего не публикует; Meta советует повторить с новой сессией — один раз.
+   for attempt in (0,1):
+    start=self._call(a,a['target']+'/video_reels',{'upload_phase':'start'},False).get('video_id')
+    if not isinstance(start,str) or not re.fullmatch(r'[0-9]{1,40}',start):raise DeliveryRejected('Facebook не выдал номер видео; ничего не опубликовано')
+    try:self._rupload(a,'/video-upload/v25.0/'+start,video,size);break
+    except DeliveryRejected:
+     if attempt:raise
+     self._pause(5)
    done=self._call(a,a['target']+'/video_reels',{'upload_phase':'finish','video_id':start,'video_state':'PUBLISHED','description':caption},True)
    if not isinstance(done,dict) or done.get('success') is not True:raise DeliveryUnknown('Facebook не подтвердил публикацию видео')
    post_id=start
@@ -350,14 +391,18 @@ class NativeClient:
     if pending.get('target')!=a['target'] or pending.get('platform')!='instagram':raise ValueError()
     if datetime.now(timezone.utc)-datetime.fromisoformat(started)>timedelta(minutes=10):raise DeliveryNotPublished('Instagram не обработал видео за десять минут; публикация не вызывалась')
    else:
-    container=self._call(a,a['target']+'/media',{'media_type':'REELS','upload_type':'resumable','caption':caption,'share_to_feed':True,'is_ai_generated':bool(ai_generated)},True).get('id')
-    if not isinstance(container,str) or not re.fullmatch(r'[0-9]{1,40}',container):raise ValueError()
-    self._rupload(a,'/ig-api-upload/v25.0/'+container,video,size)
+    container=self._ig_upload(a,video,size,caption,ai_generated)
    if not isinstance(container,str) or not re.fullmatch(r'[0-9]{1,40}',container):raise ValueError()
-   status=self._call(a,container+'?fields=status_code').get('status_code')
+   try:answer=self._call(a,container+'?fields=status_code,status')
+   except DeliveryRejected as e:
+    if not getattr(e,'transient',False):raise
+    answer={'status_code':'IN_PROGRESS'}     # сбой площадки при проверке: ролик ещё не опубликован, проверим позже
+   status=answer.get('status_code')
    if status=='PUBLISHED':raise DeliveryUnknown('Instagram сообщает об уже опубликованном контейнере; нужна ручная сверка')
    if status=='IN_PROGRESS':return {'pending':True,'remote_id':container,'started_at':started,'next_check_at':(datetime.now(timezone.utc)+timedelta(seconds=60)).isoformat(),'target':a['target'],'platform':'instagram'}
-   if status!='FINISHED':raise DeliveryNotPublished('Instagram не обработал видео; публикация не вызывалась. Проверьте формат и размер ролика.')
+   if status!='FINISHED':
+    detail=_SECRETS.sub('…',answer.get('status')) [:200] if isinstance(answer.get('status'),str) else ''
+    raise DeliveryNotPublished('Instagram не обработал видео; публикация не вызывалась'+(' ('+detail+')' if detail else '. Проверьте формат и размер ролика.'))
   except DeliveryUnknown:
    if 'status' in locals() and status=='PUBLISHED':raise
    raise DeliveryRejected('Контейнер Instagram не подтверждён; публикация не вызывалась') from None
@@ -366,6 +411,20 @@ class NativeClient:
   posted=self._call(a,a['target']+'/media_publish',{'creation_id':container},True).get('id')
   if not isinstance(posted,str) or not re.fullmatch(r'[0-9]{1,40}',posted):raise DeliveryUnknown('Instagram не подтвердил ID публикации')
   return posted
+
+ def _ig_upload(self,a,video,size,caption,ai_generated):
+  """Контейнер REELS и загрузка файла; при неудаче загрузки — один повтор с новым контейнером (контейнер не публикуется)."""
+  for attempt in (0,1):
+   # share_to_feed при upload_type=resumable Meta не поддерживает: только media_type, caption и is_ai_generated.
+   container=self._call(a,a['target']+'/media',{'media_type':'REELS','upload_type':'resumable','caption':caption,'is_ai_generated':bool(ai_generated)},True).get('id')
+   if not isinstance(container,str) or not re.fullmatch(r'[0-9]{1,40}',container):raise ValueError()
+   try:self._rupload(a,'/ig-api-upload/v25.0/'+container,video,size);return container
+   except DeliveryRejected as e:
+    if attempt:
+     if not _via_page(a) and getattr(e,'status',None) in (400,401,403):
+      raise DeliveryRejected(str(e)+'. Загрузка роликов в Instagram по API работает только через страницу Facebook: подключите Instagram токеном страницы (EAA…), а не токеном Instagram Login.') from None
+     raise
+    self._pause(5)
 
  def add_comment(self,integration_id,platform,post_id,text):
   """Комментарий автора к своему посту: казахский текст, не влезший в пост. В Telegram — ответ на пост в канале."""
@@ -419,8 +478,8 @@ class NativeConnections:
  def _record(self):return self.store.setting(_SETTINGS,{'accounts':[],'pending_cleanup':[]})
  def _valid_ref(self,ref):return isinstance(ref,str) and re.fullmatch('native-'+self.namespace+'-[a-f0-9]{32}',ref) is not None
  def _public(self,record):
-  accounts=[{k:a.get(k) for k in ('id','name','platform','target','verified','verified_at','remote_name','verification','auth_mode','payload_template','response_id_path','test_url')}|{'key_present':self._valid_ref(a.get('credential_id'))} for a in record['accounts']]
-  fingerprint=json.dumps([self.namespace,[{k:v for k,v in a.items() if k not in ('verified_at','remote_name')} for a in record['accounts']]],sort_keys=True).encode()
+  accounts=[{k:a.get(k) for k in ('id','name','platform','target','verified','verified_at','remote_name','verification','auth_mode','payload_template','response_id_path','test_url','login')}|{'key_present':self._valid_ref(a.get('credential_id'))} for a in record['accounts']]
+  fingerprint=json.dumps([self.namespace,[{k:v for k,v in a.items() if k not in ('verified_at','remote_name','login')} for a in record['accounts']]],sort_keys=True).encode()
   result={'accounts':accounts,'revision':hashlib.sha256(fingerprint).hexdigest(),'configured':any(a['key_present'] and a['verified'] for a in accounts)}
   if record.get('pending_cleanup'):result['warning']='Очистка старых ключей не завершена. Разблокируйте связку ключей и нажмите «Повторить очистку».'
   return result

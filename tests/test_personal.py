@@ -274,6 +274,42 @@ class PersonalTests(unittest.TestCase):
         self.assertEqual(self.call('POST', f"/api/personal/{post['id']}/deliver", {'platforms': ['vk']})[0], 422)
         self.assertEqual(self.call('POST', f"/api/personal/{post['id']}/deliver", {'platforms': []})[0], 422)
 
+    def test_own_post_with_title_gets_drawn_cover_same_as_sent(self):
+        from studio.cover import STYLES, next_style
+        _, post = self.call('POST', '/api/personal', {'title': 'Мысль 🔥', 'body': 'Текст'})
+        [view] = self.call('GET', '/api/personal')[1]['drafts']
+        self.assertIn(view['cover_style'], STYLES);self.assertFalse(view['cover_editable'])
+        self.assertEqual(self.call('GET', '/api/personal')[1]['covers'], STYLES)
+        with patch('studio.cover.render_cover', side_effect=lambda title, style: (title + style).encode()) as draw:
+            for _ in range(2):
+                code, cover = self.call('GET', f"/api/personal/{post['id']}/cover")
+            self.assertEqual((code, cover['title'], cover['style'], cover['name']), (200, 'Мысль 🔥', view['cover_style'], 'oblozhka.jpg'))
+            self.assertEqual(base64.b64decode(cover['image'].split(',')[1]), ('Мысль 🔥' + view['cover_style']).encode())
+            self.assertEqual(draw.call_count, 1)                           # второй раз из памяти
+        code, changed = self.call('POST', f"/api/personal/{post['id']}/next-cover", {'revision': view['revision']})
+        self.assertEqual((code, changed['cover_style']), (200, next_style(view['cover_style'])))
+        self.assertEqual((changed['title'], changed['body']), ('Мысль 🔥', 'Текст'))
+        self.assertEqual(self.call('POST', f"/api/personal/{post['id']}/next-cover", {'revision': view['revision']})[0], 409)
+        sent = {};self.connect_platforms(sent)
+        with patch('studio.cover.render_cover', return_value=b'drawn') as draw, patch('studio.cover.host_on_facebook_page', return_value='https://cdn/c.jpg'):
+            self.call('POST', f"/api/personal/{post['id']}/deliver", {'platforms': ['instagram']})
+            self.app.pick_executor.submit(lambda: None).result()
+        self.assertEqual((draw.call_args[0][0], draw.call_args[1]['style']), ('Мысль 🔥', changed['cover_style']))   # уходит то, что было видно
+
+    def test_drawn_cover_needs_title_and_never_replaces_own_cover(self):
+        _, bare = self.call('POST', '/api/personal', {'body': 'Без заголовка'})
+        [view] = self.call('GET', '/api/personal')[1]['drafts']
+        self.assertIsNone(view['cover_style'])
+        self.assertEqual(self.call('GET', f"/api/personal/{bare['id']}/cover")[0], 404)
+        self.assertEqual(self.call('POST', f"/api/personal/{bare['id']}/next-cover", {'revision': 1})[0], 422)
+        self.series()
+        one = self.call('GET', '/api/personal')[1]['series'][0]['posts'][1]
+        self.assertIsNone(one['cover_style'])
+        self.assertEqual(self.call('POST', f"/api/personal/{one['id']}/next-cover", {'revision': one['revision']})[0], 422)
+        _, titled = self.call('POST', '/api/personal', {'title': 'Есть', 'body': 'Текст'})
+        self.call('POST', f"/api/personal/{titled['id']}/published", {'revision': 1})
+        self.assertEqual(self.call('POST', f"/api/personal/{titled['id']}/next-cover", {'revision': 2})[0], 422)
+
     def test_rebuild_cover_through_series_tool(self):
         tool = Path(self.tmp.name) / 'cover_one.py'
         tool.write_text('''import json,sys

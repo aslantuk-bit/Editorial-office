@@ -417,3 +417,13 @@ class ElevenLabsPronounceTest(unittest.TestCase):
         v = ElevenLabsVoice('k', 'vpZPTtZ8M7lCRhLvDsA3', transport=lambda *a: (200, b''))
         self.assertEqual(v.pronounce('Сто тенге. Тенге растёт, а тенгелик — нет.'),
                          'Сто теньгье. Теньгье растёт, а тенгелик — нет.')
+
+
+class DraftVoiceNameTest(unittest.TestCase):
+    def test_prefers_male_yuri(self):
+        from studio.reels.voice import draft_voice_name
+        listing = ("Katya (Enhanced)    ru_RU    # Привет\nMilena              ru_RU    # Привет\n"
+                   "Yuri                ru_RU    # Привет\nYuri (Enhanced)     ru_RU    # Привет\n")
+        self.assertEqual(draft_voice_name(listing), 'Yuri (Enhanced)')
+        self.assertEqual(draft_voice_name("Milena              ru_RU    # Привет\n"), 'Milena')
+        self.assertEqual(draft_voice_name(''), 'Milena')

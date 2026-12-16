@@ -58,10 +58,10 @@ class ReelStore:
         with self.store.connect() as con:
             return [json.loads(r[0]) for r in con.execute('SELECT data FROM reels ORDER BY key')]
 
-    def create(self, kind, owner_id):
+    def create(self, kind, owner_id, look='static'):
         key = _key(kind, owner_id)
         reel = {'kind': kind, 'owner_id': owner_id, 'status': 'empty', 'revision': 1, 'script': None,
-                'built': None, 'voice': None, 'plan_at': None, 'deliveries': {}, 'error': None,
+                'built': None, 'voice': None, 'look': look, 'plan_at': None, 'deliveries': {}, 'error': None,
                 'created_at': now()}
         with self.store.connect() as con:
             con.execute('BEGIN IMMEDIATE')
@@ -91,6 +91,11 @@ class ReelStore:
         def mutate(reel):
             reel['script'] = script
         return self.change(kind, owner_id, revision, mutate)
+
+    def set_look(self, kind, owner_id, look):
+        def mutate(reel):
+            reel['look'] = look
+        return self.change(kind, owner_id, None, mutate)
 
     def set_built(self, kind, owner_id, built):
         def mutate(reel):
@@ -131,11 +136,13 @@ class ReelStore:
 
     @staticmethod
     def stale(reel, voice_sig=None):
-        """Видео устарело, если изменились сцены или голос/скорость (voice_sig — подпись текущего голоса);
+        """Видео устарело, если изменились сцены, оформление или голос/скорость (voice_sig — подпись текущего голоса);
         правка одной подписи платную пересборку не требует."""
         built = reel.get('built')
         if not built:
             return False
+        if (built.get('look') or 'static') != (reel.get('look') or 'static'):
+            return True
         if voice_sig and built.get('voice_sig') and built['voice_sig'] != voice_sig:
             return True
         if built.get('scenes_hash'):

@@ -144,3 +144,19 @@ class StoreAndVoiceTests(unittest.TestCase):
             voice_scenes(s, v, Path(tmp) / 'f', Path(tmp) / 'c')
             self.assertIn('Штраф 10 МРП', v.texts)
             self.assertEqual(len(list((Path(tmp) / 'c').glob('*.json'))), n)
+
+
+class ScaleAfterDigitsTest(unittest.TestCase):
+    def test_scale_word_after_digits_not_counted_twice(self):
+        from studio.reels.numwords import numbers_match
+        voice = 'Берём 12 миллионов тенге в год. От 3,6 процента до 30 процентов.'
+        speech = 'Берём двенадцать миллионов тенге в год. От трёх целых шести десятых процента до тридцати процентов.'
+        self.assertTrue(numbers_match(voice, speech))
+        self.assertTrue(numbers_match('Зарплата 600 тысяч тенге.', 'Зарплата шестьсот тысяч тенге.'))
+        self.assertFalse(numbers_match('Зарплата 600 тысяч тенге.', 'Зарплата шестьсот тенге.'))
+
+    def test_multiple_forms_spoken_via_mrp(self):
+        from studio.reels.numwords import numbers_match
+        voice = 'Ставка держится до 8500-кратного МРП. А для предпринимателя — до 230 000-кратного.'
+        speech = 'Ставка держится до восьми тысяч пятисот МРП. А для предпринимателя — до двухсот тридцати тысяч МРП.'
+        self.assertTrue(numbers_match(voice, speech))

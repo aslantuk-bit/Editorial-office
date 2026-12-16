@@ -144,7 +144,7 @@ function reelSlot(kind,id,r){
     const src=reelPosterSrc(kind,id,r);
     frame='<button type="button" class="reel-frame ready" data-reel-play="1"'+at+' aria-label="Смотреть ролик">'+(src?'<img src="'+src+'" alt="Первый кадр ролика">':'')+'<span class="reel-play">▶</span></button>';
     info='<div class="reel-caption">'+esc(reelCaption(r))+'</div>'
-      +(r.stale?'<div class="reel-note">Сценарий или голос изменены — пересоберите</div>':'')
+      +(r.stale?'<div class="reel-note">Сценарий, голос или оформление изменены — пересоберите</div>':'')
       +(reelProblems(r)?'<div class="reel-error">'+reelBadScript+'</div>':'')
       +(r.status==='failed'&&r.error?'<div class="reel-error">'+esc(r.error)+'</div>':'')
       +'<div class="reel-actions"><button type="button" data-reel-open="1"'+at+'>Сценарий</button><button type="button" data-reel-render="1"'+at+'>Пересобрать</button>'+reelNeuralButton(r,at)+reelPubButton(kind,id,r)+'<a class="reel-download" download="reels-'+esc(id)+'.mp4" href="/api/reels/'+esc(kind)+'/'+encodeURIComponent(id)+'/video" data-reel-download="1"'+at+'>Скачать</a></div>'+reelPlanBlock(kind,id,r)+reelPubPanel(kind,id,r)+reelDeliveries(kind,id,r);
@@ -289,6 +289,12 @@ function reelScene(s,i,n,errors,real){
     +'<label class="reel-field">Текст голоса<textarea rows="2" data-rv="1">'+esc(s.voice||'')+'</textarea></label>'
     +extra+errors.map(e=>'<div class="reel-check">✕ '+esc(e.error)+'</div>').join('')+'</section>';
 }
+const reelLooks=[['static','Статичный'],['cartoon','Персонаж'],['kinetic','Кинетика']];
+function reelLookPicker(view,disabled){
+  const cur=view.look||'static';
+  return '<div class="reel-look" role="group" aria-label="Оформление"><span class="reel-look-title">Оформление:</span>'
+    +reelLooks.map(([k,l])=>'<button type="button" class="reel-look-btn'+(k===cur?' on':'')+'" data-reel-look="'+k+'" aria-pressed="'+(k===cur)+'"'+(disabled?' disabled':'')+'>'+l+'</button>').join('')+'</div>';
+}
 function reelEditor(kind,id,r){
   const e=reelState.edit;
   const head='<div class="pick-top"><span class="pick-cat">Сценарий ролика</span><button type="button" class="text-button" data-reel-close="1">Закрыть</button></div>';
@@ -298,7 +304,7 @@ function reelEditor(kind,id,r){
   const scenes=e.script.scenes.map((s,i)=>reelScene(s,i,n,check.filter(c=>c.scene===i),!view.stale&&Array.isArray(view.built?.durations)&&view.built.durations.length===n&&typeof view.built.durations[i]==='number'?view.built.durations[i]:null)).join('');
   const capErr=check.filter(c=>c.scene===-1).map(c=>'<div class="reel-check">✕ '+esc(c.error)+'</div>').join('');
   const built=view.built;
-  const player=built?'<video class="reel-player" controls playsinline data-reel-video="1"></video><div class="reel-caption">'+esc(reelCaption(view))+'</div>'+(view.stale?'<div class="reel-note">Сценарий или голос изменены — пересоберите</div>':'')
+  const player=built?'<video class="reel-player" controls playsinline data-reel-video="1"></video><div class="reel-caption">'+esc(reelCaption(view))+'</div>'+(view.stale?'<div class="reel-note">Сценарий, голос или оформление изменены — пересоберите</div>':'')
     :'<div class="reel-frame empty big"><span>'+(busy?esc(reelBusyText(view)):'Ролик ещё не собран')+'</span></div>';
   return '<article class="pick-card editing reel-editor" data-reel-editor="1"'+reelAttr(kind,id)+'>'+head
     +'<div class="reel-editor-grid"><div class="reel-editor-left">'+player+(busy&&built?'<div class="pick-busy">'+esc(reelBusyText(view))+'</div>':'')+(built?'<a class="reel-download" download="reels-'+esc(id)+'.mp4" href="/api/reels/'+esc(kind)+'/'+encodeURIComponent(id)+'/video" data-reel-download="1"'+reelAttr(kind,id)+'>Скачать</a>':'')+'</div>'
@@ -306,6 +312,7 @@ function reelEditor(kind,id,r){
     +'<button type="button" data-reel-add="1">＋ Добавить сцену</button>'
     +'<label class="reel-field">Подпись к ролику<textarea rows="4" data-reel-caption="1">'+esc(e.script.caption||'')+'</textarea></label>'+capErr
     +'</fieldset>'+conflict+(view.error&&!busy?'<div class="reel-error">'+esc(view.error)+'</div>':'')
+    +reelLookPicker(view,busy||e.saving||view.status==='published')
     +'<div class="pick-actions"><button type="button" class="primary" data-reel-save="1"'+(busy||e.saving?' disabled':'')+'>'+(e.saving?'Сохраняю…':'Сохранить и собрать')+'</button><button type="button" data-reel-close="1">Закрыть</button></div></div></div></article>';
 }
 function reelEditorEl(){const all=[...document.querySelectorAll('[data-reel-editor]')];return all.find(el=>el.offsetParent)||all[0]||null;}
@@ -476,6 +483,17 @@ function reelBind(){
     reelState.edit.script.scenes[i]={...reelState.edit.script.scenes[i],type:sel.value,params:{}};reelState.edit.dirty=true;await reelDraw();
   });
   document.addEventListener('click',async ev=>{
+    const lk=ev.target.closest('[data-reel-look]');
+    if(lk&&reelState.edit&&!lk.disabled){
+      ev.preventDefault();const e=reelState.edit;
+      try{
+        reelCollect();
+        e.view=await api('/api/reels/'+e.kind+'/'+encodeURIComponent(e.id)+'/look','POST',{look:lk.dataset.reelLook});
+        e.check=e.view.check||[];toast('Оформление: '+lk.textContent+(e.view.stale?'. Пересоберите ролик':''));
+        await reelDraw();reelListsRefresh&&reelListsRefresh();
+      }catch(err){toast(err.message,true);}
+      return;
+    }
     const b=ev.target.closest('[data-reel-make],[data-reel-render],[data-reel-neural],[data-reel-open],[data-reel-play],[data-reel-download],[data-reel-close],[data-reel-save],[data-reel-rescene],[data-reel-add],[data-reel-up],[data-reel-down],[data-reel-del],[data-reel-row-add],[data-reel-row-del],[data-reel-plan],[data-reel-plan-at],[data-reel-replan],[data-reel-unplan],[data-reel-pub],[data-reel-pub-close],[data-reel-deliver],[data-reel-retry],[data-reel-resolve],[data-reel-conflict]');
     if(!b)return;
     const holder=b.closest('[data-reel-kind]'),kind=b.dataset.reelKind||holder?.dataset.reelKind,id=b.dataset.reelId||holder?.dataset.reelId;

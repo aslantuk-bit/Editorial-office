@@ -2,6 +2,9 @@
 import re
 
 SCENE_LIMITS = {'hook': 60, 'number': 90, 'quote': 260, 'compare': 220, 'myth': 200, 'calc': 160, 'outro': 120}
+# Пределы — ориентир для модели (они в подсказке сценария). Шаблон сам уменьшает шрифт и честно отказывает,
+# если текст не влезает и при 44 px; поэтому сборку останавливает только явный перебор, а не 92 знака из 90.
+SCENE_SLACK = 1.3
 
 _SUFFIXES = (r'%|процент\w*|тысяч\w*|тыс\.?|миллиард\w*|млрд|миллион\w*|млн'
              r'|(?:МРП|МЗП|ЕТЖ|АЕК)(?![A-Za-zА-Яа-яЁё])')
@@ -216,7 +219,7 @@ def check_script(script, ru, kk=''):
         limit = SCENE_LIMITS.get(typ)
         if limit:
             size = len(screen) + sum(len(s) for s in _strings(params, _NOT_SHOWN))
-            if size > limit:
+            if size > int(limit * SCENE_SLACK):
                 errors.append({'scene': i, 'error': f'Слишком длинно: {size} знаков, максимум {limit}'})
 
         quotes, hl = [], []

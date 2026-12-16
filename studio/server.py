@@ -854,10 +854,11 @@ class Application:
                 if found:return found
             if path=='/api/personal':
                 if method=='GET':
+                    from .cover import STYLES as COVER_STYLES
                     targets=[{'platform':x['platform'],'name':x.get('remote_name') or x['name']} for x in self.pick_targets()]
                     listed=self.personal.list(lambda pid:(self.store.active_job(pid) or {}).get('task'))
                     self.reels.lists('personal',listed['drafts']+listed['published']+[p for b in listed['series'] for p in b['posts']])
-                    return 200,listed|{'targets':targets,'publish_langs':self.store.setting('publish_langs',['ru'])}
+                    return 200,listed|{'covers':COVER_STYLES,'targets':targets,'publish_langs':self.store.setting('publish_langs',['ru'])}
                 if method=='POST':return 200,self.personal.create(data.get('body',data.get('text')),data.get('title',''))
             if len(parts)==4 and parts[:2]==['api','personal'] and method=='GET':
                 if parts[3]=='cover':return 200,self.personal.cover(parts[2])
@@ -884,6 +885,9 @@ class Application:
                 if parts[3]=='retry':
                     self.personal.retry_delivery(parts[2],data.get('platform'));return 202,self.deliver_personal(parts[2],[data.get('platform')])
                 if parts[3]=='cover':return 200,self.personal.rebuild_cover(parts[2],data.get('changes'))
+                if parts[3]=='next-cover':
+                    if self.store.active_job(parts[2]):raise Conflict('Дождитесь, пока закончится перевод или отправка')
+                    return 200,self.personal.next_cover(parts[2],revision)
             if path=='/api/picks':
                 if method=='GET':return 200,self.picks_view()
                 if method=='POST':return 202,self.start_more_picks()

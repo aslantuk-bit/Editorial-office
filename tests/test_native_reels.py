@@ -14,9 +14,10 @@ class Fakes:
   if path.endswith('getChatMember'):return {'ok':True,'result':{'status':'administrator','can_post_messages':True,'user':{'id':123}}}
   if path.endswith('content_publishing_limit?fields=quota_usage,config'):return {'data':[{'quota_usage':1,'config':{'quota_total':50}}]}
   if path.endswith('?fields=id,username'):return {'id':'555','username':'u'}
+  if path.endswith('me?fields=user_id,username,account_type'):return {'user_id':'555','username':'u','account_type':'BUSINESS'}
   if path.endswith('?fields=id,name,category'):return {'id':'777','name':'P','category':'c'}
   if path.endswith('/media'):return {'id':'9001'}
-  if path.endswith('?fields=status_code'):return {'status_code':self.ig_status.pop(0)}
+  if path.endswith('?fields=status_code,status'):return {'status_code':self.ig_status.pop(0)}
   if path.endswith('/media_publish'):return {'id':'4242'}
   if path.endswith('/video_reels'):
    return {'video_id':'8800'} if payload['upload_phase']=='start' else {'success':True}
@@ -34,19 +35,72 @@ class ReelTests(unittest.TestCase):
  def tearDown(self):self.tmp.cleanup()
  def client(self,platform,target,token,ig_status=('FINISHED',)):
   self.f=Fakes(ig_status)
-  return NativeClient([{'id':'a','platform':platform,'target':target,'verified':True,'token':token}],transport=self.f.transport,uploader=self.f.uploader)
+  c=NativeClient([{'id':'a','platform':platform,'target':target,'verified':True,'token':token}],transport=self.f.transport,uploader=self.f.uploader)
+  c._pause=lambda s:None;return c
+ def failing_uploads(self,c,times,status=400):
+  left=[times]
+  def up(host,path,headers,body,write_guard=None,**kw):
+   self.f.uploads.append((host,path,dict(headers),Path(body),kw))
+   if left[0]>0:
+    left[0]-=1;e=DeliveryRejected('Площадка не приняла файл (HTTP '+str(status)+')');e.status=status;raise e
+   return {'success':True}
+  c._upload=up
+ def test_instagram_upload_retried_with_new_container(self):
+  c=self.client('instagram','555','EAAtoken');self.failing_uploads(c,1)
+  r=c.create_reel('a','instagram',self.video,'x',False)
+  self.assertEqual(r['post_id'],'4242');self.assertEqual(sum(1 for x in self.f.calls if x[1].endswith('/media')),2);self.assertEqual(len(self.f.uploads),2)
+ def test_instagram_login_token_upload_refusal_explains_page_token(self):
+  c=self.client('instagram','555','IGAAtoken');self.failing_uploads(c,2)
+  with self.assertRaises(DeliveryRejected) as cm:c.create_reel('a','instagram',self.video,'x',False)
+  self.assertIn('токеном страницы',str(cm.exception));self.assertFalse(any(x[1].endswith('media_publish') for x in self.f.calls))
+  c=self.client('instagram','555','EAAtoken');self.failing_uploads(c,2)
+  with self.assertRaises(DeliveryRejected) as cm:c.create_reel('a','instagram',self.video,'x',False)
+  self.assertNotIn('токеном страницы',str(cm.exception))
+ def test_facebook_upload_retried_with_new_session(self):
+  c=self.client('facebook','777','EAAtoken');self.failing_uploads(c,1)
+  r=c.create_reel('a','facebook',self.video,'x',False)
+  self.assertEqual(r['post_id'],'8800');self.assertEqual(sum(1 for x in self.f.calls if x[1].endswith('/video_reels') and x[2]['upload_phase']=='start'),2)
+  c=self.client('facebook','777','EAAtoken');self.failing_uploads(c,2)
+  with self.assertRaises(DeliveryRejected):c.create_reel('a','facebook',self.video,'x',False)
+  self.assertFalse(any(x[2] and x[2].get('upload_phase')=='finish' for x in self.f.calls))
+ def test_instagram_status_server_error_waits_instead_of_failing(self):
+  c=self.client('instagram','555','EAAtoken');orig=c._send
+  def send(host,path,token,payload=None,write=False):
+   if path.endswith('?fields=status_code,status'):
+    from studio.native import _transient
+    raise _transient(DeliveryRejected('HTTP 500'))
+   return orig(host,path,token,payload,write)
+  c._send=send
+  r=c.create_reel('a','instagram',self.video,'x',False)
+  self.assertTrue(r['pending']);self.assertFalse(any(x[1].endswith('media_publish') for x in self.f.calls))
+ def test_instagram_error_status_is_named(self):
+  c=self.client('instagram','555','EAAtoken',('ERROR',));orig=c._send
+  c._send=lambda host,path,token,payload=None,write=False:{'status_code':'ERROR','status':'Error: Video codec not supported EAAsecret123'} if path.endswith('status_code,status') else orig(host,path,token,payload,write)
+  from studio.delivery import DeliveryNotPublished
+  with self.assertRaises(DeliveryNotPublished) as cm:c.create_reel('a','instagram',self.video,'x',False)
+  self.assertIn('Video codec not supported',str(cm.exception));self.assertNotIn('EAAsecret',str(cm.exception))
+ def test_read_retried_once_on_server_error_write_never(self):
+  from studio.native import _transient
+  c=self.client('facebook','777','EAAtoken');n=[]
+  def send(host,path,token,payload=None,write=False):
+   n.append(write);raise _transient(DeliveryRejected('HTTP 500'))
+  c._send=send
+  with self.assertRaises(DeliveryRejected):c._call(c.accounts[0],'me')
+  self.assertEqual(n,[False,False]);n.clear()
+  with self.assertRaises(DeliveryRejected):c._call(c.accounts[0],'x',{'a':1},True)
+  self.assertEqual(n,[True])
  def test_instagram_reel_flow(self):
   c=self.client('instagram','555','EAAtoken')
   r=c.create_reel('a','instagram',self.video,'Подпись',True)
   self.assertEqual(r,{'post_id':'4242','integration_id':'a','platform':'instagram'})
   media=next(x for x in self.f.calls if x[1].endswith('/media'))
   self.assertEqual(media[2]['media_type'],'REELS');self.assertIs(media[2]['is_ai_generated'],True)
-  self.assertEqual(media[2]['upload_type'],'resumable');self.assertIs(media[2]['share_to_feed'],True);self.assertEqual(media[2]['caption'],'Подпись')
+  self.assertEqual(media[2]['upload_type'],'resumable');self.assertNotIn('share_to_feed',media[2]);self.assertEqual(media[2]['caption'],'Подпись')
   host,path,h,body,_=self.f.uploads[0]
   self.assertEqual((host,path),('rupload.facebook.com','/ig-api-upload/v25.0/9001'))
   self.assertEqual(h['Authorization'],'OAuth EAAtoken');self.assertEqual(h['offset'],'0');self.assertEqual(h['file_size'],'2048')
   order=[x[1].rsplit('/',1)[-1] for x in self.f.calls]
-  self.assertLess(order.index('media'),order.index('9001?fields=status_code'));self.assertLess(order.index('9001?fields=status_code'),order.index('media_publish'))
+  self.assertLess(order.index('media'),order.index('9001?fields=status_code,status'));self.assertLess(order.index('9001?fields=status_code,status'),order.index('media_publish'))
  def test_instagram_reel_pending_then_published(self):
   c=self.client('instagram','555','EAAtoken',('IN_PROGRESS',))
   r=c.create_reel('a','instagram',self.video,'x',False)
@@ -179,6 +233,15 @@ class _GuardConn(_Conn):
   b''.join(body);_GuardConn.events.append('stream-end')
  def getresponse(self):
   r=_Resp();r.status=_GuardConn.status;return r
+class WhyTests(unittest.TestCase):
+ def test_meta_reason_without_secrets(self):
+  from studio.native import _why
+  class R:
+   def __init__(self,b):self.b=b
+   def read(self,n=-1):return self.b
+  self.assertEqual(_why(R(b'{"error":{"code":100,"error_subcode":2207026,"message":"Bad token EAAabc123 here"}}')),': код 100/2207026 · Bad token … here')
+  self.assertEqual(_why(R(b'{"debug_info":{"retriable":false,"type":"ProcessingFailedError","message":"Request processing failed"}}')),': ProcessingFailedError · Request processing failed')
+  self.assertEqual(_why(R(b'not json')),'');self.assertEqual(_why(R(b'')),'')
 class UploadGuardTests(unittest.TestCase):
  def run_upload(self,status=200,boom=None):
   from unittest import mock
@@ -213,3 +276,10 @@ class UploadGuardTests(unittest.TestCase):
    with mock.patch('studio.native.http.client.HTTPSConnection',_GuardConn),self.assertRaises(DeliveryRejected):upload_binary('api.telegram.org','/x',{},f,write_guard=guard)
   self.assertEqual(_GuardConn.events,[])
 if __name__=='__main__':unittest.main()
+class LoginKindTests(unittest.TestCase):
+ def test_instagram_verify_names_login_kind_without_secret(self):
+  for token,kind in (('EAAtoken','facebook'),('IGAAtoken','instagram')):
+   f=Fakes();c=NativeClient([{'id':'a','platform':'instagram','target':'555','verified':True,'token':token}],transport=f.transport)
+   if kind=='instagram':
+    orig=f.transport;c._send=lambda h,p,t,pl=None,w=False:{'user_id':'555','username':'u','account_type':'BUSINESS'} if p.endswith('me?fields=user_id,username,account_type') else orig(h,p,t,pl,w)
+   v=c.verify(c.accounts[0]);self.assertEqual(v['login'],kind);self.assertNotIn(token,str(v))

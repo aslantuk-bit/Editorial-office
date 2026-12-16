@@ -16,6 +16,7 @@ from . import speech as speech_mod
 from .check import check_script
 from .render import render as render_video
 from .store import ReelStore, scenes_hash
+from .looks import LOOKS, LOOK_NAMES
 from .templates import style_for
 from .voice import (AppleVoice, DraftVoice, ElevenLabsVoice, apple_voices, DEFAULT_SPEED, valid_speed, voice_signature, _to_wav, SILERO_DEFAULT, SILERO_VOICES, SileroVoice, silero_health,
                     valid_voice_id, voice_scenes)
@@ -146,7 +147,8 @@ class Reels:
                 post_today = local_now().date().isoformat() in self.app.plan.post_facts(kind, owner_id)
             except Exception:
                 post_today = False
-        return {**reel, 'check': reel.get('check') or [], 'same_day': conflict, 'stale': stale, 'busy': (job or {}).get('task'),
+        return {**reel, 'look': reel.get('look') if reel.get('look') in LOOKS else 'static',
+                'check': reel.get('check') or [], 'same_day': conflict, 'stale': stale, 'busy': (job or {}).get('task'),
                 'can_publish': can_publish, 'post_today': post_today,
                 'video_url': f'{base}/video{v}' if built else None,
                 'poster_url': f'{base}/poster{v}' if built else None}
@@ -218,7 +220,7 @@ class Reels:
         job = self._job(owner_id, 'reel_script', 'Пишу сценарий ролика')
         with self._reserved(job):
             try:
-                self.store.create(kind, owner_id)
+                self.store.create(kind, owner_id, self.default_look())
             except Conflict:
                 pass
 
@@ -511,6 +513,8 @@ class Reels:
             durations = voice_scenes(script, engine, wav_dir, folder / 'voice-cache')
             wavs = [wav_dir / f'scene-{i}.wav' for i in range(len(script['scenes']))]
             style = style_for(kind, {'title': post['title'], 'series': post['series'], 'cover': post['cover']})
+            look = reel.get('look') or 'static'
+            style['look'] = look if look in LOOKS else 'static'
             if neural:    # render заменит файлы только при успехе; старые сохраняем копией на этот случай
                 for old, prev in (('final.mp4', 'final.prev.mp4'), ('final-poster.jpg', 'final-poster.prev.jpg')):
                     if (folder / old).is_file():
@@ -520,7 +524,7 @@ class Reels:
             for tmp, prev in keep:
                 tmp.replace(prev)
             keep = []
-            built = {'script_revision': revision, 'scenes_hash': sh, 'voice': 'neural' if neural else 'draft', 'voice_sig': voice_signature(engine), 'video': made['video'],
+            built = {'script_revision': revision, 'scenes_hash': sh, 'voice': 'neural' if neural else 'draft', 'voice_sig': voice_signature(engine), 'look': style['look'], 'video': made['video'],
                      'poster': made['poster'], 'duration': made['duration'],
                      'durations': list(made.get('durations') or durations), 'at': now()}
             self.store.set_built(kind, owner_id, built)
@@ -629,7 +633,13 @@ class Reels:
         from ..morning import MorningPicks
         consent = self.app.schedule_consent()
         provider, reviewer = self.app.model_pair('prepare', bool(consent), consent)
-        return MorningPicks(self.app.store, provider, reviewer, None).translate({'title': '', 'body': text})['kk_body']
+        service = MorningPicks(self.app.store, provider, reviewer, None)
+        kk = service.translate({'title': '', 'body': text})['kk_body']
+        if not kk and service.errors:      # причина сбоя модели вместо безликого «не ответила»
+            log.warning('kk caption: %s', service.errors[-1])
+            last = str(service.errors[-1]).split(' <- ')[0].split(': ', 1)[-1]
+            raise ValueError('Перевод не получился: ' + last[:160])
+        return kk
 
     def _kk_caption(self, kind, owner_id, ru):
         """(текст, ошибка). Переводится один раз; перевод держится, пока подпись та же."""
@@ -892,6 +902,34 @@ class Reels:
         self.store.change(kind, owner_id, None, put)
         return self.view(kind, owner_id)
 
+    # --- оформление ---------------------------------------------------------------------------
+    def default_look(self):
+        """Оформление новых роликов: последнее выбранное автором (reels_look); пока не выбрано — статичное."""
+        value = self.app.store.setting('reels_look')
+        return value if value in LOOKS else 'static'
+
+    def set_look(self, kind, owner_id, look):
+        self.owner(kind, owner_id)
+        if look not in LOOKS:
+            raise ValueError('Неизвестное оформление: ' + ' / '.join(LOOK_NAMES.values()))
+        if self.app.store.active_job('reel:' + owner_id):
+            raise Conflict('Дождитесь окончания работы над роликом')
+        current = self.store.get(kind, owner_id)
+        if current is None:
+            raise KeyError(owner_id)
+        if current['status'] == 'published':
+            raise ValueError(PUBLISHED)
+
+        def mutate(reel):
+            if self.app.store.active_job('reel:' + owner_id):
+                raise Conflict('Дождитесь окончания работы над роликом')
+            if reel['status'] == 'published':
+                raise ValueError(PUBLISHED)
+            reel['look'] = look
+        self.store.change(kind, owner_id, None, mutate)
+        self.app.store.set_setting('reels_look', look)
+        return self.view(kind, owner_id)
+
     # --- правка автора ------------------------------------------------------------------------
     def edit(self, kind, owner_id, revision, script):
         self.owner(kind, owner_id)
@@ -1003,6 +1041,8 @@ class Reels:
             return 200, self.plan(kind, owner_id, data.get('at'), bool(data.get('confirm')), data.get('platforms'))
         if method == 'POST' and action == 'resolve':
             return 200, self.resolve(kind, owner_id, data.get('platform'), data.get('outcome'), data.get('url'))
+        if method == 'POST' and action == 'look':
+            return 200, self.set_look(kind, owner_id, data.get('look'))
         if method == 'POST' and action == 'script':
             return 200, self.edit(kind, owner_id, data.get('revision'), data.get('script'))
         return None

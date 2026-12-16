@@ -33,6 +33,14 @@ const ED='#personal-word-editor #body-input';
   const saved=(await (await context.request.get(fx.base+'/api/personal')).json()).drafts[0];
   assert.deepEqual([saved.title,saved.body,saved.kk_title,saved.kk_body,saved.langs],['Заголовок','Личный пост👍','Тақырып','Жеке пост',['ru','kk']]);
   assert.match(await card.innerText(),/не опубликовано/);
+  // Обложка по заголовку видна сразу, «Другая обложка» меняет раскладку, текст не трогает.
+  const pic=card.locator('.pick-cover img');await pic.waitFor({timeout:30000});
+  const first=await pic.getAttribute('src'),name=await card.locator('.pick-cover figcaption').innerText();
+  if(process.env.SHOT)await page.screenshot({path:process.env.SHOT+'-cover.png'});
+  await card.locator('[data-personal-cover-next]').click();
+  await page.waitForFunction(was=>{const i=document.querySelector('[data-personal-card] .pick-cover img');return i&&i.getAttribute('src')!==was;},first,{timeout:30000});
+  assert.notEqual(await card.locator('.pick-cover figcaption').innerText(),name);
+  assert.equal((await (await context.request.get(fx.base+'/api/personal')).json()).drafts[0].body,saved.body);
   await card.locator('[data-personal-send]').click();
   assert.match(await page.locator('[data-personal-card] .personal-panel').innerText(),/(Площадки не подключены|Отправить сейчас)/);
   const [popup]=await Promise.all([context.waitForEvent('page'),page.locator('[data-personal-card]').first().locator('[data-personal-fb]').click()]);

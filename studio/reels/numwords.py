@@ -178,5 +178,7 @@ def numbers_match(voice, speech):
     want, date = digit_numbers(voice)
     if date:
         return False
-    want = want + spoken_numbers(voice)
+    # «12 миллионов», «600 тысяч»: слово-множитель после цифр уже учтено в digit_numbers, отдельным числом его не считаем
+    words_only = re.sub(r'\d[\d\s.,]*\s*(?:тысяч|миллион|миллиард|триллион)[а-яё]*', ' ', voice or '', flags=re.I)
+    want = want + spoken_numbers(words_only)
     return want == spoken_numbers(speech)

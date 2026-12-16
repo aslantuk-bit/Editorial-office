@@ -133,6 +133,14 @@ _WIDTHS = {  # ширина знака в тысячных em (Chrome measureTex
         '567 567 567 567 246 228 269 290 294 454 488 488 402 254 360 660 820 327 326 408 840 527 527 527 527 '
         '1027 530 508 414 527 567 537 491 491 545 269 630 508 635 696 670 592 592 606 285 809 223 396 396 396 '
         '378 814 527 527 567 1059 324 324 444 253 452 1000 527'),
+    'comic': ('434 556 526 504 470 593 559 559 683 439 637 637 492 647 734 560 591 647 535 514 471 553 810 590 619 534 '
+        '772 793 621 791 492 513 902 505 731 604 630 551 768 625 625 859 601 748 748 633 739 883 768 798 908 533 '
+        '619 696 644 615 724 773 617 906 957 760 1075 604 654 1130 628 556 593 514 587 559 508 531 578 280 403 '
+        '540 274 777 523 526 535 520 480 487 471 520 486 684 590 553 538 731 630 619 722 625 607 680 768 546 665 '
+        '611 551 883 813 798 533 876 640 693 696 737 675 1040 724 635 693 610 610 610 610 610 610 610 610 610 610 '
+        '434 434 434 434 238 566 639 639 438 434 610 441 883 366 366 512 820 610 610 610 610 1206 635 444 435 556 '
+        '556 500 736 722 537 280 657 593 778 778 778 736 722 749 546 675 226 434 434 430 530 654 610 610 843 931 '
+        '376 376 627 610 610 1000 610'),
     'sys': ('195 569 603 563 456 653 576 576 854 548 609 609 582 605 766 604 593 599 614 566 513 563 800 554 641 '
         '586 845 887 647 783 547 563 837 567 718 646 658 557 775 586 586 1029 646 729 729 697 732 877 746 766 '
         '750 637 728 615 671 887 708 793 713 986 1031 760 915 644 730 1032 682 562 611 559 609 569 373 608 '
@@ -144,7 +152,7 @@ _WIDTHS = {  # ширина знака в тысячных em (Chrome measureTex
 }
 _TABLE = {name: dict(zip(_CHARS, map(int, row.split()))) for name, row in _WIDTHS.items()}
 _UNKNOWN = 760
-_METRIC = {'Poster': 'poster', 'Inter': 'inter', 'PT Serif': 'ptserif', 'PT Sans': 'ptsans', 'PT Mono': 'ptserif'}
+_METRIC = {'Poster': 'poster', 'Inter': 'inter', 'PT Serif': 'ptserif', 'PT Sans': 'ptsans', 'PT Mono': 'ptserif', 'Comic Sans MS': 'comic'}
 NBSP = '\u00a0'
 
 
@@ -298,7 +306,7 @@ class _Block:
         return None if lines is None else lines * math.ceil(size * self.lh)
 
 
-def _fit(blocks, width=BOX_W, room=BOX_H):
+def _fit(blocks, width=BOX_W, room=BOX_H, gap=GAP):
     """Подбор шрифтов сцены: шаг 4 px вниз до минимума блока (44 px у основного текста).
 
     Сначала каждый блок по ширине сам по себе (число в одну строку, слова не шире поля), потом все
@@ -313,7 +321,7 @@ def _fit(blocks, width=BOX_W, room=BOX_H):
     for step in range(0, 200):
         sizes = [max(b.low, top - STEP * step) for b, top in zip(blocks, tops)]
         heights = [b.measure(s, width) for b, s in zip(blocks, sizes)]
-        if None not in heights and sum(heights) + GAP * (len(blocks) - 1) <= room:
+        if None not in heights and sum(heights) + gap * (len(blocks) - 1) <= room:
             for b, s, h in zip(blocks, sizes, heights):
                 b.size, b.height = s, h
             return True
@@ -569,6 +577,9 @@ def atlas_html(script, durations, style):
     Фон один на ролик: его запись повторяется у каждой сцены с теми же y и h.
     Текст, который не влезает в 860×860 даже при 44 px, — ValueError('Слишком длинно: сцена N') (N с 1).
     """
+    if (style or {}).get('look') in ('cartoon', 'kinetic'):     # другие оформления — в looks.py
+        from . import looks
+        return looks.atlas_html(script, durations, style)
     st = {**_PRESETS['night'], 'layout': 'night', 'label': pick_label(), **(style or {})}
     if st['layout'] not in _PRESETS:
         st['layout'] = 'series' if 'Poster' in st['font'] else 'night'
